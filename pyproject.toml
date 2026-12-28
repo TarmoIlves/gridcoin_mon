@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gridcoin-mon"
+version = "0.1.0"
+description = "Zero-dependency GTK 4 desktop and interactive Terminal monitor for local and remote Gridcoin daemons"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [
+    { name = "Tarmo Ilves" }
+]
+keywords = ["gridcoin", "grc", "monitor", "gtk4", "terminal", "tui", "ssh", "rpc"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Environment :: X11 Applications :: GTK",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Monitoring",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/TarmoIlves/gridcoin_mon"
+Repository = "https://github.com/TarmoIlves/gridcoin_mon"
+Issues = "https://github.com/TarmoIlves/gridcoin_mon/issues"
+
+[project.scripts]
+gridcoin-mon = "core.launcher:main"
+gridcoin-watch = "gridcoin_watch:main"
+gridcoin-gtk = "gridcoin_gtk:main"
+
+[tool.setuptools]
+py-modules = ["gridcoin_watch", "gridcoin_gtk"]
+packages = ["core", "cli", "gui"]
+include-package-data = true

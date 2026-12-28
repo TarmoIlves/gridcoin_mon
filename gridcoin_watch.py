@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Interactive Terminal TUI entrypoint (`gridcoin-watch`) for Gridcoin Monitor."""
+
+import sys
+import termios
+import threading
+import time
+import tty
+
+from cli.terminal_box import get_terminal_size, read_key
+from cli.terminal_dialogs import (
+    prompt_log_search,
+    prompt_settings,
+    prompt_ssh_secret,
+    show_detail_inspector,
+    show_help_view,
+)
+from cli.terminal_views import TABS, build_dashboard
+from core import config_manager, gridcoin_rpc, ssh_remote, ssh_tunnel
+from core.themes import PRESET_THEMES
+
+
+class _RawTerminal:
+    def __init__(self):
+        self._fd = sys.stdin.fileno() if sys.stdin.isatty() else None
+        self._old = None
+
+    def enter(self):
+        if self._fd is None:
+            return
+        self._old = termios.tcgetattr(self._fd)
+        tty.setraw(self._fd)
+        # Alternate screen, hide cursor, enable SGR mouse
+        sys.stdout.write("\033[?1049h\033[?25l\033[?1000h\033[?1006h")
+        sys.stdout.flush()
+
+    def leave(self):
+        if self._fd is None or self._old is None:
+            return
+        sys.stdout.write("\033[?1006l\033[?1000l\033[?25h\033[?1049l")
+        sys.stdout.flush()
+        termios.tcsetattr(self._fd, termios.TCSADRAIN, self._old)
+        self._old = None
+
+
+def main():
+    if not sys.stdin.isatty():
+        sys.stderr.write("gridcoin-watch requires an interactive terminal (TTY).\n")
+        return 1
+
+    cfg = config_manager.load_config()
+    node_idx = 0
+    tab_idx = 0
+    sel_idx = 0
+    log_filter_idx = 0
+    log_query = ""
+    toast = ""
+    toast_until = 0.0
+
+    state_lock = threading.Lock()
+    state = {
+        "snap": None,
+        "err": "",
+        "auth_req": False,
+        "polling": False,
+        "last_poll": 0.0,
+    }
+    prompted_ssh = set()
+
+    def active_node():
+        nodes = cfg.get("nodes") or [config_manager.default_node()]
+        idx = max(0, min(node_idx, len(nodes) - 1))
+        return nodes[idx], idx
+
+    def trigger_poll():
+        with state_lock:
+            if state["polling"]:
+                return
+            state["polling"] = True
+
+        node, _ = active_node()
+        n_copy = dict(node)
+        tab_key = TABS[tab_idx][0]
+        b_cnt = int(cfg.get("block_count", 25))
+        t_cnt = int(cfg.get("tx_count", 40))
+        l_buf = int(cfg.get("log_buffer_lines", 150))
+        fetch_l = int(cfg.get("log_lines", 8)) > 0
+        tout = float(cfg.get("rpc_timeout", 6.0))
+
+        def _worker():
+            snap = None
+            err = ""
+            auth_req = False
+            try:
+                snap = gridcoin_rpc.poll_node_snapshot(
+                    n_copy,
+                    block_count=b_cnt,
+                    tx_count=t_cnt,
+                    log_buffer_lines=l_buf,
+                    fetch_log=fetch_l,
+                    active_tab=tab_key,
+                    timeout=tout,
+                )
+                if snap and not snap.get("online", True):
+                    err = snap.get("error") or "Unable to connect"
+            except PermissionError as exc:
+                err = str(exc)
+                auth_req = True
+            except Exception as exc:
+                err = str(exc)
+            with state_lock:
+                state["snap"] = snap
+                state["err"] = err
+                state["auth_req"] = auth_req
+                state["polling"] = False
+                state["last_poll"] = time.monotonic()
+
+        threading.Thread(target=_worker, name="gridcoin-tui-poll", daemon=True).start()
+
+    term = _RawTerminal()
+    try:
+        term.enter()
+        trigger_poll()
+        last_frame = ""
+
+        while True:
+            now = time.monotonic()
+            interval = max(2, int(cfg.get("refresh_interval", 10)))
+            with state_lock:
+                snap = state["snap"]
+                err = state["err"]
+                auth_req = state["auth_req"]
+                last_poll = state["last_poll"]
+                polling = state["polling"]
+
+            if not polling and (now - last_poll) >= interval:
+                trigger_poll()
+
+            if auth_req:
+                node, _ = active_node()
+                h_key = (
+                    ssh_remote.strip_host_port(node.get("host")),
+                    node.get("ssh_user") or "",
+                    int(node.get("ssh_port") or 22),
+                )
+                if h_key not in prompted_ssh:
+                    prompted_ssh.add(h_key)
+                    term.leave()
+                    sec = prompt_ssh_secret(node)
+                    term.enter()
+                    last_frame = ""
+                    if sec:
+                        ssh_remote.set_session_secret(node.get("host"), node.get("ssh_user"), node.get("ssh_port", 22), sec)
+                        trigger_poll()
+
+            if toast and now >= toast_until:
+                toast = ""
+
+            tw, th = get_terminal_size()
+            frame = build_dashboard(
+                cfg,
+                node_idx,
+                tab_idx,
+                sel_idx,
+                snap,
+                err_msg=err,
+                auth_required=auth_req,
+                log_filter=gridcoin_rpc.LOG_FILTER_MODES[log_filter_idx],
+                log_query=log_query,
+                status_toast=toast,
+                term_width=tw,
+                term_height=th,
+            )
+            if frame != last_frame:
+                sys.stdout.write("\033[H\033[2J" + frame)
+                sys.stdout.flush()
+                last_frame = frame
+
+            action = read_key(timeout=0.15)
+            if not action:
+                continue
+
+            if action == "QUIT":
+                break
+            elif action == "REFRESH":
+                toast, toast_until = "Refreshing...", time.monotonic() + 1.5
+                trigger_poll()
+            elif action == "TAB_0":
+                tab_idx, sel_idx = 0, 0
+                trigger_poll()
+            elif action == "TAB_1":
+                tab_idx, sel_idx = 1, 0
+                trigger_poll()
+            elif action == "TAB_2":
+                tab_idx, sel_idx = 2, 0
+                trigger_poll()
+            elif action == "PREV_NODE":
+                nodes = cfg.get("nodes") or []
+                if len(nodes) > 1:
+                    node_idx = (node_idx - 1) % len(nodes)
+                    sel_idx = 0
+                    trigger_poll()
+            elif action == "NEXT_NODE":
+                nodes = cfg.get("nodes") or []
+                if len(nodes) > 1:
+                    node_idx = (node_idx + 1) % len(nodes)
+                    sel_idx = 0
+                    trigger_poll()
+            elif action == "ROW_UP":
+                sel_idx = max(0, sel_idx - 1)
+            elif action == "ROW_DOWN":
+                items = (snap or {}).get(TABS[tab_idx][0], [])
+                if items:
+                    sel_idx = min(len(items) - 1, sel_idx + 1)
+            elif action == "CYCLE_LOG_FILTER":
+                log_filter_idx = (log_filter_idx + 1) % len(gridcoin_rpc.LOG_FILTER_MODES)
+            elif action == "CYCLE_THEME":
+                names = list(PRESET_THEMES.keys())
+                cur = cfg.get("theme", {}).get("preset", "Xed Cobalt")
+                nxt = names[(names.index(cur) + 1) % len(names)] if cur in names else names[0]
+                cfg["theme"] = {"preset": nxt, **PRESET_THEMES[nxt]}
+                config_manager.save_config(cfg)
+                toast, toast_until = f"Theme: {nxt}", time.monotonic() + 2.5
+            elif action == "LOG_SEARCH":
+                term.leave()
+                log_query = prompt_log_search(log_query)
+                term.enter()
+                last_frame = ""
+            elif action == "SSH_AUTH":
+                node, _ = active_node()
+                if not ssh_remote.is_local_host(node.get("host")):
+                    term.leave()
+                    sec = prompt_ssh_secret(node)
+                    term.enter()
+                    last_frame = ""
+                    if sec:
+                        ssh_remote.set_session_secret(node.get("host"), node.get("ssh_user"), node.get("ssh_port", 22), sec)
+                        trigger_poll()
+            elif action == "INSPECT":
+                tkey = TABS[tab_idx][0]
+                items = (snap or {}).get(tkey, [])
+                if items and 0 <= sel_idx < len(items):
+                    it = items[sel_idx]
+                    title = (
+                        f"Block #{it.get('height', 0):,}" if tkey == "blocks"
+                        else f"Transaction {it.get('txid_short', '')}" if tkey == "transactions"
+                        else f"Peer {it.get('addr', '')}"
+                    )
+                    term.leave()
+                    show_detail_inspector(title, it)
+                    term.enter()
+                    last_frame = ""
+            elif action == "HELP":
+                term.leave()
+                show_help_view()
+                term.enter()
+                last_frame = ""
+            elif action == "SETTINGS":
+                term.leave()
+                changed = prompt_settings(cfg)
+                term.enter()
+                last_frame = ""
+                if changed:
+                    prompted_ssh.clear()
+                    gridcoin_rpc.clear_caches()
+                    ssh_tunnel.close_all_tunnels()
+                    sel_idx = 0
+                    trigger_poll()
+    finally:
+        term.leave()
+        gridcoin_rpc.clear_caches()
+        ssh_tunnel.close_all_tunnels()
+        ssh_remote.close_all_sockets()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

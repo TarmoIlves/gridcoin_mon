@@ -1,0 +1,535 @@
+"""Main GTK 4 window for Gridcoin Monitor."""
+
+import threading
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, GLib, Gtk
+
+from core import config_manager, gridcoin_rpc, ssh_remote, ssh_tunnel
+from core.version import APP_VERSION
+from gui.gtk_dialogs import AboutDialog, DetailInspectorDialog, HelpDialog, SshSecretDialog
+from gui.gtk_log import DebugLogPanel
+from gui.gtk_settings import SettingsDialog
+from gui.gtk_tabs import BlocksPanel, PeersPanel, TransactionsPanel
+from gui.gtk_theme import PRESET_THEMES, build_css, load_css_provider, resolve_theme
+from gui.gtk_wallet import WalletSummaryPanel
+
+
+class GridcoinMonitorWindow(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title=f"Gridcoin Monitor v{APP_VERSION}")
+        self.cfg = config_manager.load_config()
+        if self.cfg.get("remember_window_size", False):
+            w = max(800, int(self.cfg.get("window_width", config_manager.DEFAULT_WINDOW_WIDTH)))
+            h = max(550, int(self.cfg.get("window_height", config_manager.DEFAULT_WINDOW_HEIGHT)))
+            self.set_default_size(w, h)
+            if self.cfg.get("window_maximized", False):
+                self.maximize()
+        else:
+            self.set_default_size(
+                config_manager.DEFAULT_WINDOW_WIDTH,
+                config_manager.DEFAULT_WINDOW_HEIGHT,
+            )
+
+        self.connect("close-request", self._on_close_request)
+        self.node_idx = 0
+        self._fetching = False
+        self._pending_refresh = False
+        self._syncing_nodes = False
+        self._timer_id = None
+        self._toast_id = None
+        self._modal_scrim_depth = 0
+        self._closing = False
+        self._prompted_ssh = set()
+
+        settings = Gtk.Settings.get_default()
+        if settings is not None:
+            settings.set_property("gtk-application-prefer-dark-theme", True)
+
+        display = Gdk.Display.get_default()
+        self.css_provider = Gtk.CssProvider()
+        if display is not None:
+            Gtk.StyleContext.add_provider_for_display(
+                display, self.css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+        self._apply_theme()
+
+        key_ctrl = Gtk.EventControllerKey()
+        key_ctrl.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(key_ctrl)
+
+        # ---- HeaderBar ----
+        header = Gtk.HeaderBar()
+        header.set_title_widget(Gtk.Box())
+        self.set_titlebar(header)
+
+        left_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        lbl_title = Gtk.Label(label="⚡ GRIDCOIN MONITOR")
+        lbl_title.add_css_class("accent")
+        lbl_ver = Gtk.Label(label=f"v{APP_VERSION}")
+        lbl_ver.add_css_class("muted")
+        title_box.append(lbl_title)
+        title_box.append(lbl_ver)
+        self.lbl_stats = Gtk.Label(label="Connecting...")
+        self.lbl_toast = Gtk.Label(label="", visible=False)
+        self.lbl_toast.add_css_class("theme-toast")
+        for w_l in (title_box, self.lbl_stats, self.lbl_toast):
+            left_box.append(w_l)
+        header.pack_start(left_box)
+
+        right_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+
+        btn_refresh = Gtk.Button(label="↻")
+        btn_refresh.set_tooltip_text("Refresh now (F5 / Ctrl+R)")
+        btn_refresh.connect("clicked", lambda *_: self._poll_async())
+
+        self.btn_prev = Gtk.Button(label="◀")
+        self.btn_prev.set_tooltip_text("Previous node (←)")
+        self.btn_prev.connect("clicked", lambda *_: self._switch_node(-1))
+
+        self.dd_node = Gtk.DropDown()
+        self.dd_node.set_focus_on_click(False)
+        self.dd_node.connect("notify::selected", self._on_node_dropdown_changed)
+        self.dd_node.set_tooltip_text("Select active Gridcoin node")
+
+        self.btn_next = Gtk.Button(label="▶")
+        self.btn_next.set_tooltip_text("Next node (→)")
+        self.btn_next.connect("clicked", lambda *_: self._switch_node(1))
+        self._sync_node_dropdown()
+
+        # Two-column popover menu matching boinc_mon
+        self._menu_popover = Gtk.Popover()
+        self._menu_popover.set_position(Gtk.PositionType.BOTTOM)
+        self._menu_popover.set_halign(Gtk.Align.END)
+        menu_cols = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(menu_cols, f"set_margin_{m}")(6)
+        self._menu_popover.set_child(menu_cols)
+
+        col_left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        col_left.set_size_request(210, -1)
+        col_right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        col_right.set_size_request(210, -1)
+        menu_cols.append(col_left)
+        menu_cols.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+        menu_cols.append(col_right)
+
+        def add_hdr(col, text):
+            lbl = Gtk.Label(label=text, xalign=0)
+            lbl.add_css_class("menu-section-title")
+            col.append(lbl)
+
+        def add_item(col, label, cb, tooltip=None):
+            b = Gtk.Button(label=label)
+            b.add_css_class("menu-item-btn")
+            if tooltip:
+                b.set_tooltip_text(tooltip)
+            ch = b.get_child()
+            if isinstance(ch, Gtk.Label):
+                ch.set_xalign(0)
+            b.connect("clicked", lambda w: (self._menu_popover.popdown(), cb(w)))
+            col.append(b)
+            return b
+
+        add_hdr(col_left, "NODE & VIEWS")
+        add_item(col_left, "↻ Refresh Now (F5)", lambda *_: self._poll_async())
+        add_item(col_left, "🧱 Recent Blocks (1)", lambda *_: self.stack.set_visible_child_name("blocks"))
+        add_item(col_left, "⇄ Transactions (2)", lambda *_: self.stack.set_visible_child_name("transactions"))
+        add_item(col_left, "🌐 Network Peers (3)", lambda *_: self.stack.set_visible_child_name("peers"))
+        add_item(col_left, "🔑 Unlock SSH Auth", lambda *_: self._prompt_ssh_secret())
+
+        add_hdr(col_right, "APPLICATION")
+        add_item(col_right, "⚙ App Preferences (Ctrl+,)", self._open_settings, "Configure nodes, SSH tunnels, debug.log & theme")
+        add_item(col_right, "🎨 Cycle Color Theme (t)", lambda *_: self._cycle_theme())
+        add_item(col_right, "? Help & Shortcuts (F1)", self._open_help)
+        add_item(col_right, "⚡ About Gridcoin Monitor", self._open_about)
+
+        btn_menu = Gtk.MenuButton(label="☰", popover=self._menu_popover)
+        btn_menu.set_tooltip_text("Menu, Preferences & Help")
+
+        for w_r in (btn_refresh, self.btn_prev, self.dd_node, self.btn_next, btn_menu):
+            right_box.append(w_r)
+        header.pack_end(right_box)
+
+        # ---- Main Layout ----
+        main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(main_box, f"set_margin_{m}")(12)
+
+        self._root_overlay = Gtk.Overlay()
+        self._root_overlay.set_child(main_box)
+        self._modal_scrim = Gtk.Box(visible=False, hexpand=True, vexpand=True)
+        self._modal_scrim.add_css_class("modal-scrim")
+        self._modal_scrim.set_can_target(False)
+        self._root_overlay.add_overlay(self._modal_scrim)
+        self.set_child(self._root_overlay)
+
+        # Top: Wallet & Node Overview
+        self.wallet_panel = WalletSummaryPanel(on_unlock_ssh=self._prompt_ssh_secret)
+        main_box.append(self.wallet_panel)
+
+        # Center + Bottom split via Gtk.Paned
+        center_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, vexpand=True)
+        center_card.add_css_class("card-box")
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
+        switcher = Gtk.StackSwitcher(stack=self.stack, halign=Gtk.Align.START)
+        center_card.append(switcher)
+
+        self.blocks_panel = BlocksPanel(on_inspect=self._inspect_block)
+        self.txs_panel = TransactionsPanel(on_inspect=self._inspect_tx)
+        self.peers_panel = PeersPanel(on_inspect=self._inspect_peer)
+
+        self.stack.add_titled(self.blocks_panel, "blocks", "Recent Blocks")
+        self.stack.add_titled(self.txs_panel, "transactions", "Transactions")
+        self.stack.add_titled(self.peers_panel, "peers", "Peers")
+        center_card.append(self.stack)
+
+        self.log_panel = DebugLogPanel()
+
+        self.main_paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, vexpand=True)
+        self.main_paned.set_start_child(center_card)
+        self.main_paned.set_resize_start_child(True)
+        self.main_paned.set_shrink_start_child(False)
+        self.main_paned.set_end_child(self.log_panel)
+        self.main_paned.set_resize_end_child(False)
+        self.main_paned.set_shrink_end_child(False)
+        main_box.append(self.main_paned)
+        self._apply_log_height()
+
+        self.stack.connect("notify::visible-child-name", lambda *_: self._poll_async())
+        self._poll_async()
+        self._restart_timer()
+
+    def push_modal_scrim(self):
+        self._modal_scrim_depth += 1
+        self._modal_scrim.set_visible(True)
+
+    def pop_modal_scrim(self):
+        self._modal_scrim_depth = max(0, self._modal_scrim_depth - 1)
+        if self._modal_scrim_depth == 0:
+            self._modal_scrim.set_visible(False)
+
+    def _active_node(self):
+        nodes = self.cfg.get("nodes") or [config_manager.default_node()]
+        self.node_idx = max(0, min(self.node_idx, len(nodes) - 1))
+        return nodes[self.node_idx], len(nodes)
+
+    def _sync_node_dropdown(self):
+        nodes = self.cfg.get("nodes") or [config_manager.default_node()]
+        labels = [f"{n.get('name', 'Node')} [{i + 1}/{len(nodes)}]" for i, n in enumerate(nodes)]
+        self._syncing_nodes = True
+        self.dd_node.set_model(Gtk.StringList.new(labels))
+        self.node_idx = max(0, min(self.node_idx, len(nodes) - 1))
+        self.dd_node.set_selected(self.node_idx)
+        self._syncing_nodes = False
+        multi = len(nodes) > 1
+        self.btn_prev.set_visible(multi)
+        self.btn_next.set_visible(multi)
+
+    def _on_node_dropdown_changed(self, *_):
+        if self._syncing_nodes:
+            return
+        sel = self.dd_node.get_selected()
+        nodes = self.cfg.get("nodes") or []
+        if 0 <= sel < len(nodes) and sel != self.node_idx:
+            self.node_idx = sel
+            self.set_focus(None)
+            self._poll_async()
+
+    def _switch_node(self, delta):
+        nodes = self.cfg.get("nodes") or []
+        if len(nodes) <= 1:
+            return
+        self.node_idx = (self.node_idx + delta) % len(nodes)
+        self._sync_node_dropdown()
+        self._poll_async()
+
+    def _apply_theme(self):
+        th = resolve_theme(self.cfg)
+        css = build_css(
+            bg_hex=th["bg_hex"],
+            accent_hex=th["accent_hex"],
+            ui_font_scale=self.cfg.get("ui_font_scale", 100),
+            log_font_size=self.cfg.get("log_font_size", 12),
+        )
+        load_css_provider(self.css_provider, css)
+
+    def _apply_log_height(self):
+        self.log_panel.apply_display_lines(
+            self.cfg.get("log_lines", 8),
+            self.cfg.get("log_font_size", 12),
+        )
+        if hasattr(self, "main_paned") and self.main_paned is not None:
+            self.main_paned.set_position(-1)
+
+    def _show_toast(self, text):
+        if self._toast_id is not None:
+            GLib.source_remove(self._toast_id)
+            self._toast_id = None
+        self.lbl_toast.set_text(text)
+        self.lbl_toast.set_visible(True)
+
+        def _hide():
+            self._toast_id = None
+            self.lbl_toast.set_visible(False)
+            return False
+
+        self._toast_id = GLib.timeout_add(2500, _hide)
+
+    def _cycle_theme(self):
+        names = list(PRESET_THEMES.keys())
+        cur = self.cfg.get("theme", {}).get("preset", "Xed Cobalt")
+        nxt = names[(names.index(cur) + 1) % len(names)] if cur in names else names[0]
+        self.cfg["theme"] = {"preset": nxt, **PRESET_THEMES[nxt]}
+        config_manager.save_config(self.cfg)
+        self._apply_theme()
+        self._show_toast(f"Theme: {nxt}")
+
+    def _restart_timer(self):
+        if self._timer_id is not None:
+            GLib.source_remove(self._timer_id)
+        interval_s = max(2, int(self.cfg.get("refresh_interval", 10)))
+        self._timer_id = GLib.timeout_add_seconds(interval_s, self._on_timer_tick)
+
+    def _on_timer_tick(self):
+        if not self._closing:
+            self._poll_async()
+        return not self._closing
+
+    def _on_key_pressed(self, _ctrl, keyval, _keycode, state):
+        focus = self.get_focus()
+        if isinstance(focus, (Gtk.Editable, Gtk.TextView, Gtk.SearchEntry)):
+            return False
+        ctrl_mod = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        if ctrl_mod and keyval in (Gdk.KEY_q, Gdk.KEY_Q):
+            self.close()
+            return True
+        if ctrl_mod and keyval == Gdk.KEY_comma:
+            self._open_settings()
+            return True
+        if keyval == Gdk.KEY_F5 or (ctrl_mod and keyval in (Gdk.KEY_r, Gdk.KEY_R)):
+            self._poll_async()
+            return True
+        if keyval in (Gdk.KEY_F1, Gdk.KEY_question):
+            self._open_help()
+            return True
+        if keyval == Gdk.KEY_1:
+            self.stack.set_visible_child_name("blocks")
+            return True
+        if keyval == Gdk.KEY_2:
+            self.stack.set_visible_child_name("transactions")
+            return True
+        if keyval == Gdk.KEY_3:
+            self.stack.set_visible_child_name("peers")
+            return True
+        if keyval in (Gdk.KEY_t, Gdk.KEY_T) and not ctrl_mod:
+            self._cycle_theme()
+            return True
+        if keyval == Gdk.KEY_Left:
+            self._switch_node(-1)
+            return True
+        if keyval == Gdk.KEY_Right:
+            self._switch_node(1)
+            return True
+        return False
+
+    def _open_settings(self, *_):
+        SettingsDialog(self, self.cfg, self._on_settings_saved).present()
+
+    def _on_settings_saved(self, new_cfg):
+        self.cfg = new_cfg
+        self._prompted_ssh.clear()
+        gridcoin_rpc.clear_caches()
+        ssh_tunnel.close_all_tunnels()
+        self._sync_node_dropdown()
+        self._apply_theme()
+        self._apply_log_height()
+        self._restart_timer()
+        self._poll_async()
+
+    def _open_help(self, *_):
+        HelpDialog(self).present()
+
+    def _open_about(self, *_):
+        AboutDialog(self).present()
+
+    def _prompt_ssh_secret(self, *_):
+        node, _ = self._active_node()
+        if ssh_remote.is_local_host(node.get("host")):
+            self._show_toast("Active node is local")
+            return
+
+        def _submit(sec):
+            ssh_remote.set_session_secret(
+                node.get("host"), node.get("ssh_user"), node.get("ssh_port", 22), sec
+            )
+            self._poll_async()
+
+        SshSecretDialog(self, node, _submit).present()
+
+    def _inspect_block(self, b):
+        pairs = [
+            ("Height", f"{b.get('height', 0):,}"),
+            ("Time", f"{gridcoin_rpc.fmt_timestamp(b.get('time'))} ({gridcoin_rpc.fmt_age(b.get('time'))})"),
+            ("Type", b.get("type", "")),
+            ("Confirmations", b.get("confirmations", 0)),
+            ("Transactions", b.get("tx_count", 0)),
+            ("Difficulty", f"{float(b.get('difficulty') or 0.0):.6f}"),
+            ("Mint (GRC)", f"{float(b.get('mint') or 0.0):.8f}"),
+            ("Research Subsidy", f"{float(b.get('research_subsidy') or 0.0):.8f}"),
+            ("CPID", b.get("cpid", "-")),
+            ("Magnitude", f"{float(b.get('magnitude') or 0.0):.2f}"),
+            ("Size", gridcoin_rpc.fmt_bytes(b.get("size", 0))),
+            ("Hash", b.get("hash", "")),
+            ("Previous Hash", b.get("prev_hash", "")),
+            ("Flags", b.get("flags", "")),
+        ]
+        DetailInspectorDialog(self, f"Block #{b.get('height', 0):,}", pairs, b.get("raw", b)).present()
+
+    def _inspect_tx(self, tx):
+        pairs = [
+            ("Time", gridcoin_rpc.fmt_timestamp(tx.get("time"))),
+            ("Type", tx.get("type", "")),
+            ("Category", tx.get("category", "")),
+            ("Amount (GRC)", f"{float(tx.get('amount') or 0.0):+.8f}"),
+            ("Fee (GRC)", f"{float(tx.get('fee') or 0.0):.8f}"),
+            ("Confirmations", tx.get("confirmations", 0)),
+            ("Label", tx.get("label") or "-"),
+            ("Address", tx.get("address") or "-"),
+            ("TxID", tx.get("txid") or "-"),
+            ("Block Hash", tx.get("blockhash") or "-"),
+        ]
+        DetailInspectorDialog(self, f"Transaction {tx.get('txid_short', '')}", pairs, tx.get("raw", tx)).present()
+
+    def _inspect_peer(self, p):
+        pairs = [
+            ("Peer ID", p.get("id", 0)),
+            ("Address", p.get("addr", "")),
+            ("Direction", "Inbound" if p.get("inbound") else "Outbound"),
+            ("Subversion", p.get("subver", "")),
+            ("Ping", f"{p['ping_ms']:.1f} ms" if p.get("ping_ms") is not None else "N/A"),
+            ("Synced Blocks", f"{p.get('synced_blocks', 0):,}"),
+            ("Starting Height", f"{p.get('starting_height', 0):,}"),
+            ("Bytes Sent", gridcoin_rpc.fmt_bytes(p.get("bytes_sent", 0))),
+            ("Bytes Received", gridcoin_rpc.fmt_bytes(p.get("bytes_recv", 0))),
+            ("Connected", f"{gridcoin_rpc.fmt_timestamp(p.get('conntime'))} ({gridcoin_rpc.fmt_age(p.get('conntime'))})"),
+            ("Ban Score", p.get("banscore", 0)),
+        ]
+        DetailInspectorDialog(self, f"Peer {p.get('addr', '')}", pairs, p.get("raw", p)).present()
+
+    def _poll_async(self):
+        if self._closing:
+            return
+        if self._fetching:
+            self._pending_refresh = True
+            return
+        self._fetching = True
+        self._pending_refresh = False
+
+        node, _ = self._active_node()
+        node_snap = dict(node)
+        active_tab = self.stack.get_visible_child_name() or "blocks"
+        block_count = int(self.cfg.get("block_count", 25))
+        tx_count = int(self.cfg.get("tx_count", 40))
+        log_buf = int(self.cfg.get("log_buffer_lines", 150))
+        fetch_log = int(self.cfg.get("log_lines", 8)) > 0
+        timeout = float(self.cfg.get("rpc_timeout", 6.0))
+
+        def _worker():
+            try:
+                snap = gridcoin_rpc.poll_node_snapshot(
+                    node_snap,
+                    block_count=block_count,
+                    tx_count=tx_count,
+                    log_buffer_lines=log_buf,
+                    fetch_log=fetch_log,
+                    active_tab=active_tab,
+                    timeout=timeout,
+                )
+                GLib.idle_add(self._on_poll_done, node_snap, active_tab, snap, None, False)
+            except PermissionError as exc:
+                GLib.idle_add(self._on_poll_done, node_snap, active_tab, None, str(exc), True)
+            except Exception as exc:
+                GLib.idle_add(self._on_poll_done, node_snap, active_tab, None, str(exc), False)
+
+        threading.Thread(target=_worker, name="gridcoin-poll", daemon=True).start()
+
+    def _on_poll_done(self, node_snap, active_tab, snap, err_msg, auth_required):
+        self._fetching = False
+        if self._closing:
+            return False
+
+        cur_node, _ = self._active_node()
+        if cur_node.get("host") != node_snap.get("host") or cur_node.get("rpc_port") != node_snap.get("rpc_port"):
+            if self._pending_refresh:
+                self._poll_async()
+            return False
+
+        if err_msg or not snap or not snap.get("online", True):
+            shown_err = err_msg or (snap or {}).get("error") or "Unable to connect"
+            self.lbl_stats.set_text(f"{node_snap.get('name', 'Node')} • Offline")
+            self.wallet_panel.show_offline(node_snap, shown_err, auth_required=auth_required)
+            self.log_panel.update(
+                (snap or {}).get("log_entries", []),
+                node_name=node_snap.get("name"),
+                log_error=(snap or {}).get("log_error") or ("" if (snap or {}).get("log_entries") else shown_err),
+            )
+            if auth_required:
+                h_key = (
+                    ssh_remote.strip_host_port(node_snap.get("host")),
+                    node_snap.get("ssh_user") or "",
+                    int(node_snap.get("ssh_port") or 22),
+                )
+                if h_key not in self._prompted_ssh:
+                    self._prompted_ssh.add(h_key)
+                    self._prompt_ssh_secret()
+        else:
+            s = snap["summary"]
+            stk_lbl = "● Staking" if s.get("staking") else ("⏳ Syncing" if s.get("syncing") else "○ Idle")
+            self.lbl_stats.set_text(
+                f"{str(s.get('chain', 'main')).title()}  •  Block {s.get('blocks', 0):,}  •  "
+                f"{s.get('connections', 0)} peers  •  {stk_lbl}"
+            )
+            self.wallet_panel.update(node_snap, s)
+            if active_tab == "blocks":
+                self.blocks_panel.update(snap.get("blocks", []))
+            elif active_tab == "transactions":
+                self.txs_panel.update(snap.get("transactions", []))
+            elif active_tab == "peers":
+                self.peers_panel.update(snap.get("peers", []))
+            self.log_panel.update(
+                snap.get("log_entries", []),
+                node_name=node_snap.get("name"),
+                log_error=snap.get("log_error", ""),
+            )
+
+        if self._pending_refresh:
+            self._poll_async()
+        return False
+
+    def _on_close_request(self, *_):
+        if self._closing:
+            return False
+        self._closing = True
+        if self._timer_id is not None:
+            try:
+                GLib.source_remove(self._timer_id)
+            except Exception:
+                pass
+            self._timer_id = None
+        if self.cfg.get("remember_window_size", False):
+            try:
+                self.cfg["window_maximized"] = bool(self.is_maximized())
+                if not self.is_maximized():
+                    self.cfg["window_width"] = max(800, int(self.get_width()))
+                    self.cfg["window_height"] = max(550, int(self.get_height()))
+                config_manager.save_config(self.cfg)
+            except Exception:
+                pass
+        gridcoin_rpc.clear_caches()
+        ssh_tunnel.close_all_tunnels()
+        ssh_remote.close_all_sockets()
+        return False

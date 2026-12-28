@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.bak
+dist/
+build/
+*.egg-info/
+.venv/
+venv/
+config.json
+gridcoinresearch.conf
+.cookie
+wallet.dat
+*.key
+*.pem
+*.log
+.sync_*.db*
+.nextcloudsync.log

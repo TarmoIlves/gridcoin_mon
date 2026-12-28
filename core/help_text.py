@@ -1,0 +1,37 @@
+"""Shared Help & Shortcuts reference text for GTK 4 and Terminal TUI."""
+
+SHORTCUT_SECTIONS = [
+    ("Navigation & Views", [
+        ("1 / 2 / 3", "Switch tabs: Recent Blocks, Transactions, Peers"),
+        ("← / →  (or Ctrl+← / Ctrl+→)", "Switch previous / next configured Gridcoin node"),
+        ("↑ / ↓  (j / k in TUI)", "Move row selection in active table"),
+        ("Enter / v", "Inspect selected Block, Transaction, or Peer details"),
+        ("F5 / r", "Force immediate refresh"),
+    ]),
+    ("debug.log Panel", [
+        ("l (TUI) / Filter dropdown", "Cycle severity filter (All / Warn+Err / Errors Only)"),
+        ("/ (TUI) / Search box", "Filter debug.log lines by keyword"),
+        ("Copy / Save", "Copy visible debug.log lines or export to a text file"),
+    ]),
+    ("Appearance & Settings", [
+        ("t", "Cycle color theme preset live (Xed Cobalt, Dracula, Nord, Gruvbox, Matrix)"),
+        ("Ctrl+, / s", "Open App Preferences & Node / SSH Tunnel settings"),
+        ("? / F1", "Open Help & Shortcuts"),
+        ("q / Ctrl+Q", "Quit (cleanly closes all SSH tunnels and ControlMaster sockets)"),
+    ]),
+    ("Security Model (Variant B)", [
+        ("Localhost (127.0.0.1)", "Direct local HTTP JSON-RPC reading ~/.GridcoinResearch/.cookie"),
+        ("Remote Servers", "Mandatory encrypted OpenSSH tunnel (127.0.0.1:<local> -> 127.0.0.1:<rpc>)"),
+        ("Zero Disk Secrets", "Remote .cookie tokens & SSH passphrases stay in memory only"),
+    ]),
+]
+
+
+def format_help_plain():
+    lines = []
+    for title, items in SHORTCUT_SECTIONS:
+        lines.append(title.upper())
+        for key, desc in items:
+            lines.append(f"  {key:<28} {desc}")
+        lines.append("")
+    return "\n".join(lines).rstrip()
