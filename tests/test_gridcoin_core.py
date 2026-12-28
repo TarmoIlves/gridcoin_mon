@@ -180,12 +180,40 @@ class TestLauncherAndTuiRendering(unittest.TestCase):
             "blocks": [gridcoin_rpc._extract_block_entry({"height": 3456789, "time": 1735300000, "mint": 10.0, "hash": "0" * 64})],
             "transactions": gridcoin_rpc.normalize_transactions([{"time": 1735300000, "category": "stake", "amount": 10.0, "confirmations": 5, "txid": "a" * 64}]),
             "peers": gridcoin_rpc.normalize_peers([{"addr": "1.2.3.4:32749", "subver": "/Gridcoin:5.5.3.0/", "pingtime": 0.05, "synced_blocks": 3456789}]),
+            "research": gridcoin_rpc.normalize_research_data(
+                {"Superblock Age": 3600, "Superblock Block Number": 3456000, "Superblock Timestamp": "2026-12-28 06:00:00"},
+                [{"project": "einstein@home", "rac": 12000.0, "magnitude": 60.0}, {"project": "total", "rac": 12000.0, "magnitude": 60.0}],
+                {
+                    "einstein@home": {"display_name": "Einstein@Home", "status": "Active", "display_url": "https://einsteinathome.org"},
+                    "einstein_old": {"display_name": "Einstein@Home", "status": "Deleted", "display_url": "https://einsteinathome.org"},
+                    "milkyway@home": {"display_name": "MilkyWay@Home", "status": "Automatically Greylisted", "display_url": "https://milkyway.cs.rpi.edu"},
+                    "nfs_old": {"display_name": "NFS@Home", "status": "Deleted", "display_url": ""},
+                    "nfs@home": {"display_name": "NFS@Home", "status": "Active", "display_url": "https://escatter11.fullerton.edu/nfs/"},
+                },
+            ),
+            "polls": gridcoin_rpc.normalize_polls([
+                {
+                    "id": "c" * 64,
+                    "title": "Whitelist Project X?",
+                    "question": "Should we whitelist Project X?",
+                    "poll_type": "Project",
+                    "weight_type": "Balance and Magnitude",
+                    "response_type": "Single Choice",
+                    "expiration": "2027-01-15 00:00:00",
+                    "votes": 42,
+                    "choices": [{"id": 0, "label": "Yes"}, {"id": 1, "label": "No"}],
+                }
+            ]),
             "log_entries": gridcoin_rpc.parse_debug_log_lines(["2026-12-28T07:00:03Z Staked block"]),
             "log_error": "",
         }
+        self.assertEqual(snap["research"]["projects"][0]["display_name"], "Einstein@Home")
+        self.assertAlmostEqual(snap["research"]["projects"][0]["share_pct"], 100.0)
+        self.assertEqual(snap["polls"][0]["votes"], 42)
+
         for width in (76, 100, 160):
             for height in (20, 24, 28, 40):
-                for tab_idx in (0, 1, 2):
+                for tab_idx in (0, 1, 2, 3, 4):
                     frame = build_dashboard(cfg, 0, tab_idx, 0, snap, term_width=width, term_height=height)
                     frame_lines = frame.splitlines()
                     self.assertLessEqual(len(frame_lines), height, f"Height overflow at {width}x{height}, tab={tab_idx}")

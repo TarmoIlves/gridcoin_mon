@@ -16,8 +16,10 @@ from core.version import APP_VERSION
 
 TABS = [
     ("blocks", "1: Blocks"),
-    ("transactions", "2: Transactions"),
+    ("transactions", "2: Txs"),
     ("peers", "3: Peers"),
+    ("research", "4: Research"),
+    ("polls", "5: Polls"),
 ]
 
 
@@ -315,6 +317,113 @@ def _render_peers_table(peers, sel_idx, max_rows, inner, pal):
     return out
 
 
+def _render_research_table(research, sel_idx, max_rows, inner, pal):
+    r = research if isinstance(research, dict) else {}
+    sb = r.get("superblock") or {}
+    sb_line = (
+        f"  {GRAY}Superblock:{RESET} {CYAN}#{sb.get('height', 0):,}{RESET} "
+        f"{GRAY}Age:{RESET} {WHITE}{sb.get('age_str', 'N/A')}{RESET}  "
+        f"{GRAY}Whitelist:{RESET} {GREEN}{r.get('active_project_count', 0)}{RESET} active  "
+        f"{GRAY}Your Mag:{RESET} {BOLD}{pal['accent']}{float(r.get('total_magnitude') or 0.0):.2f}{RESET}"
+    )
+
+    show_url = inner >= 104
+    cols = [
+        ("PROJECT", 20, "left"),
+        ("STATUS", 15, "left"),
+        ("YOUR RAC", 11, "right"),
+        ("MAG", 8, "right"),
+        ("SHARE", 7, "right"),
+    ]
+    fixed = sum(w for _, w, _ in cols) + 2 + len(cols)
+    if show_url:
+        cols.append(("URL", max(14, inner - fixed), "left"))
+
+    hdr = "  " + " ".join(pad_ansi(f"{BOLD}{pal['muted']}{t}{RESET}", w, al) for t, w, al in cols)
+    out = [(sb_line, ""), (hdr, "")]
+    projs = r.get("projects") or []
+    if not projs:
+        out.append((f"  {pal['muted']}No research projects loaded yet.{RESET}", ""))
+        return out
+
+    data_budget = max(1, max_rows - 1)
+    sel = max(0, min(sel_idx, len(projs) - 1))
+    start = max(0, sel - data_budget + 1) if sel >= data_budget else 0
+    for i, p in enumerate(projs[start:start + data_budget]):
+        real_i = start + i
+        is_sel = real_i == sel
+        ptr = f"{BOLD}{pal['accent']}▸{RESET} " if is_sel else "  "
+        st = p.get("status") or "Active"
+        st_low = st.lower()
+        sc = pal["warn"] if "grey" in st_low else (pal["err"] if "remov" in st_low else pal["ok"])
+        rac = float(p.get("rac") or 0.0)
+        mag = float(p.get("magnitude") or 0.0)
+        share = float(p.get("share_pct") or 0.0)
+        vals = [
+            f"{pal['accent']}{p.get('display_name') or p.get('name') or '-'}{RESET}" if mag > 0 else (p.get("display_name") or p.get("name") or "-"),
+            f"{sc}{st}{RESET}",
+            f"{pal['ok']}{rac:,.1f}{RESET}" if rac > 0 else f"{pal['muted']}-{RESET}",
+            f"{pal['accent']}{mag:.2f}{RESET}" if mag > 0 else f"{pal['muted']}-{RESET}",
+            f"{pal['muted']}{share:.1f}%{RESET}" if share > 0 else f"{pal['muted']}-{RESET}",
+        ]
+        if show_url:
+            vals.append(f"{pal['muted']}{p.get('url') or '-'}{RESET}")
+        line = ptr + " ".join(pad_ansi(v, w, al) for v, (_, w, al) in zip(vals, cols))
+        if is_sel:
+            line = f"{BOLD}{line}{RESET}"
+        out.append((line, pal["alt_bg"] if (i % 2 == 1) else ""))
+    return out
+
+
+def _render_polls_table(polls, sel_idx, max_rows, inner, pal, show_finished=False):
+    mode_lbl = "Active + Finished" if show_finished else "Active Only"
+    sub = (
+        f"  {BOLD}{CYAN}[ f: {mode_lbl} ]{RESET}  "
+        f"{BOLD}{CYAN}[ V: Vote / Results ]{RESET}  "
+        f"{GRAY}({len(polls)} poll(s)){RESET}"
+    )
+    cols = [
+        ("RESULT", 18 if inner >= 92 else 14, "left"),
+        ("VOTES", 5, "right"),
+        ("EXPIRES", 10, "left"),
+    ]
+    fixed = sum(w for _, w, _ in cols) + 2 + len(cols) + 1
+    title_w = max(20, inner - fixed)
+    all_cols = [("TITLE", title_w, "left")] + cols
+
+    hdr = "  " + " ".join(pad_ansi(f"{BOLD}{pal['muted']}{t}{RESET}", w, al) for t, w, al in all_cols)
+    out = [(sub, ""), (hdr, "")]
+    if not polls:
+        out.append((f"  {pal['muted']}No polls found (press [f] to toggle finished polls).{RESET}", ""))
+        return out
+
+    data_budget = max(1, max_rows - 1)
+    sel = max(0, min(sel_idx, len(polls) - 1))
+    start = max(0, sel - data_budget + 1) if sel >= data_budget else 0
+    for i, p in enumerate(polls[start:start + data_budget]):
+        real_i = start + i
+        is_sel = real_i == sel
+        ptr = f"{BOLD}{pal['accent']}▸{RESET} " if is_sel else "  "
+        expired = bool(p.get("expired"))
+        res_s = p.get("result_summary") or ("Finished" if expired else "Active")
+        if expired:
+            rc = pal["warn"] if p.get("validated") is False else (pal["ok"] if p.get("top_choice") else pal["muted"])
+        else:
+            rc = pal["accent"]
+        tc = pal["muted"] if expired else pal["accent"]
+        vals = [
+            f"{tc}{p.get('title') or '-'}{RESET}",
+            f"{rc}{res_s}{RESET}",
+            str(p.get("votes", 0)),
+            f"{pal['muted']}{(p.get('expiration') or '-')[:10]}{RESET}",
+        ]
+        line = ptr + " ".join(pad_ansi(v, w, al) for v, (_, w, al) in zip(vals, all_cols))
+        if is_sel:
+            line = f"{BOLD}{line}{RESET}"
+        out.append((line, pal["alt_bg"] if (i % 2 == 1) else ""))
+    return out
+
+
 def build_dashboard(
     cfg,
     node_idx,
@@ -325,6 +434,7 @@ def build_dashboard(
     auth_required=False,
     log_filter="all",
     log_query="",
+    polls_show_finished=False,
     status_toast="",
     term_width=100,
     term_height=32,
@@ -354,7 +464,7 @@ def build_dashboard(
     lines.append(box_row(left_hdr + (" " * gap) + node_badge, w, bc, bg))
 
     # Compact shortcuts sub-line
-    hints = f"{GRAY}[1-3]Tabs [↑↓]Sel [Enter]Inspect [←→]Node [s]Prefs [t]Theme [r]Refresh [?]Help [q]Quit{RESET}"
+    hints = f"{GRAY}[1-5]Tabs [↑↓]Sel [Enter]Inspect [←→]Node [s]Prefs [t]Theme [r]Refresh [?]Help [q]Quit{RESET}"
     lines.append(box_row(hints, w, bc, bg))
     lines.append(box_sep(w, bc, bg))
 
@@ -391,8 +501,14 @@ def build_dashboard(
         t_rows = _render_blocks_table((snap or {}).get("blocks", []), sel_idx, table_max_rows, inner, pal)
     elif tab_key == "transactions":
         t_rows = _render_txs_table((snap or {}).get("transactions", []), sel_idx, table_max_rows, inner, pal)
-    else:
+    elif tab_key == "peers":
         t_rows = _render_peers_table((snap or {}).get("peers", []), sel_idx, table_max_rows, inner, pal)
+    elif tab_key == "research":
+        t_rows = _render_research_table((snap or {}).get("research", {}), sel_idx, table_max_rows, inner, pal)
+    else:
+        t_rows = _render_polls_table(
+            (snap or {}).get("polls", []), sel_idx, table_max_rows, inner, pal, show_finished=polls_show_finished
+        )
 
     shown_rows = t_rows[:table_max_rows + 1]
     for txt, rbg in shown_rows:

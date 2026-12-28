@@ -435,3 +435,78 @@ def prompt_backup_wallet(node_cfg):
     except (EOFError, KeyboardInterrupt):
         pass
     return "Wallet backup completed" if ok else ""
+
+
+def prompt_poll_vote(node_cfg, poll, summary):
+    """Display live poll results (`getpollresults`) and allow casting a vote (`votebyid`)."""
+    _clear_screen()
+    print(f"{BOLD}{BRIGHT_CYAN}POLL RESULTS & VOTING{RESET}\n")
+    print(f"{BOLD}{poll.get('title', '(untitled)')}{RESET}")
+    if poll.get("question"):
+        print(f"Question : {poll['question']}")
+    print(
+        f"{GRAY}Type: {poll.get('poll_type', '-')} | Mode: {poll.get('response_type', '-')} | "
+        f"Expires: {poll.get('expiration', '-')}{RESET}\n"
+    )
+
+    res, err = gridcoin_rpc.get_poll_results(node_cfg, poll.get("id"))
+    expired = False
+    if err or not isinstance(res, dict):
+        print(f"{BRIGHT_YELLOW}{err or 'Could not fetch detailed poll results.'}{RESET}\n")
+        resp_by_id = {}
+        tot_w = 0.0
+    else:
+        expired = bool(res.get("poll_expired"))
+        tot_w = float(res.get("total_weight") or 0.0)
+        avw = res.get("vote_percent_avw")
+        avw_s = f" | AVW: {float(avw):.1f}%" if avw is not None else ""
+        print(
+            f"Status: {'Finished' if expired else BRIGHT_GREEN + 'Active' + RESET} | "
+            f"Votes: {res.get('votes', 0)}{avw_s} | Leading: {res.get('top_choice') or '-'}\n"
+        )
+        resp_by_id = {int(r.get("id") or 0): r for r in (res.get("responses") or []) if isinstance(r, dict)}
+
+    for ch in (poll.get("choices") or []):
+        cid = int(ch.get("id") or 0)
+        clbl = ch.get("label") or f"Choice {cid}"
+        r = resp_by_id.get(cid, {})
+        w_v = float(r.get("weight") or 0.0)
+        pct = (w_v / tot_w * 100.0) if tot_w > 0 else 0.0
+        bar = "█" * int(round(pct / 5.0)) + "─" * (20 - int(round(pct / 5.0)))
+        print(f"  [{cid}] {clbl:<32} [{bar}] {pct:5.1f}% ({r.get('votes', 0)}v)")
+
+    if expired:
+        print(f"\n{GRAY}This poll is finished. Press Enter to return...{RESET}", end="", flush=True)
+        try:
+            input()
+        except (EOFError, KeyboardInterrupt):
+            pass
+        return ""
+
+    lock_state = (summary or {}).get("lock_state", "locked")
+    if lock_state in ("locked", "staking"):
+        print(f"\n{BRIGHT_YELLOW}Note: Voting requires Full wallet unlock ([U]) and a tiny tx fee.{RESET}")
+
+    hint = "comma-separated choice IDs" if poll.get("is_multi") else "choice ID"
+    try:
+        raw = input(f"\nEnter {hint} to vote (empty to return): ").strip()
+        if not raw:
+            return ""
+        choice_ids = [int(tok.strip()) for tok in raw.replace(",", " ").split() if tok.strip()]
+        if not choice_ids:
+            return ""
+        ans = input(f"Confirm vote for choice(s) {choice_ids}? [y/N]: ").strip().lower()
+    except (ValueError, EOFError, KeyboardInterrupt):
+        return ""
+
+    if ans not in ("y", "yes"):
+        return ""
+
+    ok, out = gridcoin_rpc.vote_poll(node_cfg, poll.get("id"), choice_ids)
+    c = BRIGHT_GREEN if ok else BRIGHT_RED
+    print(f"\n{c}{'Vote submitted! ' + json.dumps(out, default=str) if ok else out}{RESET}")
+    try:
+        input("Press Enter to return...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    return "Poll vote submitted" if ok else ""

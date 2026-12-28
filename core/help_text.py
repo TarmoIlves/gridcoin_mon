@@ -2,10 +2,12 @@
 
 SHORTCUT_SECTIONS = [
     ("Navigation & Views", [
-        ("1 / 2 / 3", "Switch tabs: Recent Blocks, Transactions, Peers"),
+        ("1 / 2 / 3 / 4 / 5", "Switch tabs: Blocks, Transactions, Peers, Research, Polls"),
         ("← / →  (or Ctrl+← / Ctrl+→)", "Switch previous / next configured Gridcoin node"),
         ("↑ / ↓  (j / k in TUI)", "Move row selection in active table"),
-        ("Enter / v", "Inspect selected Block, Transaction, or Peer details"),
+        ("Enter / v", "Inspect selected Block, Tx, Peer, Project, or Poll results"),
+        ("V (on Polls tab)", "Cast vote on selected active poll (votebyid)"),
+        ("f (on Polls tab)", "Toggle Active Only / Include Finished polls"),
         ("F5 / r", "Force immediate refresh"),
     ]),
     ("Wallet Controls", [

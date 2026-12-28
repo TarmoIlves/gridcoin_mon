@@ -12,6 +12,7 @@ from cli.terminal_dialogs import (
     prompt_backup_wallet,
     prompt_beacon_status,
     prompt_log_search,
+    prompt_poll_vote,
     prompt_receive_addresses,
     prompt_send_grc,
     prompt_settings,
@@ -59,6 +60,7 @@ def main():
     sel_idx = 0
     log_filter_idx = 0
     log_query = ""
+    polls_show_finished = False
     toast = ""
     toast_until = 0.0
 
@@ -68,6 +70,7 @@ def main():
         "err": "",
         "auth_req": False,
         "polling": False,
+        "poll_seq": 0,
         "last_poll": 0.0,
     }
     prompted_ssh = set()
@@ -77,11 +80,13 @@ def main():
         idx = max(0, min(node_idx, len(nodes) - 1))
         return nodes[idx], idx
 
-    def trigger_poll():
+    def trigger_poll(force=False):
         with state_lock:
-            if state["polling"]:
+            if state["polling"] and not force:
                 return
             state["polling"] = True
+            state["poll_seq"] += 1
+            seq = state["poll_seq"]
 
         node, _ = active_node()
         n_copy = dict(node)
@@ -90,6 +95,7 @@ def main():
         t_cnt = int(cfg.get("tx_count", 40))
         l_buf = int(cfg.get("log_buffer_lines", 150))
         fetch_l = int(cfg.get("log_lines", 8)) > 0
+        polls_fin = bool(polls_show_finished)
         tout = float(cfg.get("rpc_timeout", 6.0))
 
         def _worker():
@@ -104,6 +110,7 @@ def main():
                     log_buffer_lines=l_buf,
                     fetch_log=fetch_l,
                     active_tab=tab_key,
+                    polls_show_finished=polls_fin,
                     timeout=tout,
                 )
                 if snap and not snap.get("online", True):
@@ -114,11 +121,12 @@ def main():
             except Exception as exc:
                 err = str(exc)
             with state_lock:
-                state["snap"] = snap
-                state["err"] = err
-                state["auth_req"] = auth_req
-                state["polling"] = False
-                state["last_poll"] = time.monotonic()
+                if state["poll_seq"] == seq:
+                    state["snap"] = snap
+                    state["err"] = err
+                    state["auth_req"] = auth_req
+                    state["polling"] = False
+                    state["last_poll"] = time.monotonic()
 
         threading.Thread(target=_worker, name="gridcoin-tui-poll", daemon=True).start()
 
@@ -172,6 +180,7 @@ def main():
                 auth_required=auth_req,
                 log_filter=gridcoin_rpc.LOG_FILTER_MODES[log_filter_idx],
                 log_query=log_query,
+                polls_show_finished=polls_show_finished,
                 status_toast=toast,
                 term_width=tw,
                 term_height=th,
@@ -192,13 +201,36 @@ def main():
                 trigger_poll()
             elif action == "TAB_0":
                 tab_idx, sel_idx = 0, 0
-                trigger_poll()
+                trigger_poll(force=True)
             elif action == "TAB_1":
                 tab_idx, sel_idx = 1, 0
-                trigger_poll()
+                trigger_poll(force=True)
             elif action == "TAB_2":
                 tab_idx, sel_idx = 2, 0
-                trigger_poll()
+                trigger_poll(force=True)
+            elif action == "TAB_3":
+                tab_idx, sel_idx = 3, 0
+                trigger_poll(force=True)
+            elif action == "TAB_4":
+                tab_idx, sel_idx = 4, 0
+                trigger_poll(force=True)
+            elif action == "POLL_TOGGLE_FINISHED":
+                if TABS[tab_idx][0] == "polls":
+                    polls_show_finished = not polls_show_finished
+                    sel_idx = 0
+                    trigger_poll(force=True)
+            elif action == "POLL_VOTE":
+                if TABS[tab_idx][0] == "polls":
+                    items = (snap or {}).get("polls", [])
+                    if items and 0 <= sel_idx < len(items):
+                        node, _ = active_node()
+                        term.leave()
+                        msg = prompt_poll_vote(node, items[sel_idx], (snap or {}).get("summary", {}))
+                        term.enter()
+                        last_frame = ""
+                        if msg:
+                            toast, toast_until = msg[:40], time.monotonic() + 3.0
+                            trigger_poll()
             elif action == "PREV_NODE":
                 nodes = cfg.get("nodes") or []
                 if len(nodes) > 1:
@@ -214,7 +246,8 @@ def main():
             elif action == "ROW_UP":
                 sel_idx = max(0, sel_idx - 1)
             elif action == "ROW_DOWN":
-                items = (snap or {}).get(TABS[tab_idx][0], [])
+                tkey = TABS[tab_idx][0]
+                items = (snap or {}).get("research", {}).get("projects", []) if tkey == "research" else (snap or {}).get(tkey, [])
                 if items:
                     sel_idx = min(len(items) - 1, sel_idx + 1)
             elif action == "CYCLE_LOG_FILTER":
@@ -243,13 +276,24 @@ def main():
                         trigger_poll()
             elif action == "INSPECT":
                 tkey = TABS[tab_idx][0]
-                items = (snap or {}).get(tkey, [])
+                items = (snap or {}).get("research", {}).get("projects", []) if tkey == "research" else (snap or {}).get(tkey, [])
                 if items and 0 <= sel_idx < len(items):
                     it = items[sel_idx]
+                    if tkey == "polls":
+                        node, _ = active_node()
+                        term.leave()
+                        msg = prompt_poll_vote(node, it, (snap or {}).get("summary", {}))
+                        term.enter()
+                        last_frame = ""
+                        if msg:
+                            toast, toast_until = msg[:40], time.monotonic() + 3.0
+                            trigger_poll()
+                        continue
                     title = (
                         f"Block #{it.get('height', 0):,}" if tkey == "blocks"
                         else f"Transaction {it.get('txid_short', '')}" if tkey == "transactions"
-                        else f"Peer {it.get('addr', '')}"
+                        else f"Peer {it.get('addr', '')}" if tkey == "peers"
+                        else f"Project {it.get('display_name', '')}"
                     )
                     term.leave()
                     show_detail_inspector(title, it)

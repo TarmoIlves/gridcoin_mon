@@ -27,6 +27,9 @@ _BLOCK_LOCK = threading.Lock()
 _BLOCK_CACHE = {}
 _MAX_CACHED_BLOCKS_PER_NODE = 200
 
+_POLL_LOCK = threading.Lock()
+_POLL_RESULTS_CACHE = {}
+
 _LOG_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+(.*)$")
 _ERR_RE = re.compile(r"\b(error|exception|fatal|failed|corruption|aborted|invalid block|dos|crash)\b", re.IGNORECASE)
 _WARN_RE = re.compile(r"\b(warn|warning|misbehaving|orphan|timeout|stall|disconnect|banned|reorg|fallback)\b", re.IGNORECASE)
@@ -34,11 +37,13 @@ _OK_RE = re.compile(r"\b(staked|createnewblock|superblock|accepted|synced|connec
 
 
 def clear_caches():
-    """Purge cached remote credentials and block metadata (called on exit/settings save)."""
+    """Purge cached remote credentials, block metadata, and poll results."""
     with _AUTH_LOCK:
         _REMOTE_AUTH_CACHE.clear()
     with _BLOCK_LOCK:
         _BLOCK_CACHE.clear()
+    with _POLL_LOCK:
+        _POLL_RESULTS_CACHE.clear()
 
 
 def _node_cache_key(node_cfg):
@@ -252,6 +257,9 @@ def rpc_batch(node_cfg, calls, timeout=6.0):
             else:
                 out[idx] = (item.get("result"), None)
         return out
+
+    if batch_conn_err is not None and "timed out" in str(batch_conn_err).lower():
+        raise batch_conn_err
 
     # Fallback: single RPC calls (handles daemons that reject batch arrays)
     first_err = None
@@ -644,6 +652,292 @@ def normalize_peers(raw_peers):
     return out
 
 
+def _norm_proj_key(name):
+    return re.sub(r"[^a-z0-9]+", "", str(name or "").strip().lower())
+
+
+def normalize_research_data(superblock_age, explain_mag, projects_map):
+    """Merge superblockage, explainmagnitude, and listprojects into a unified Research view dict."""
+    sb = superblock_age if isinstance(superblock_age, dict) else {}
+    sb_age = sb.get("Superblock Age")
+    sb_info = {
+        "age_sec": int(sb_age) if isinstance(sb_age, (int, float)) else None,
+        "age_str": fmt_duration(sb_age) if isinstance(sb_age, (int, float)) else "N/A",
+        "timestamp": str(sb.get("Superblock Timestamp") or "-"),
+        "height": int(sb.get("Superblock Block Number") or 0),
+        "pending_height": int(sb.get("Pending Superblock Height") or 0),
+    }
+
+    mag_by_norm = {}
+    total_rac = 0.0
+    total_mag = 0.0
+    for item in (explain_mag if isinstance(explain_mag, list) else []):
+        if not isinstance(item, dict):
+            continue
+        pname = str(item.get("project") or "").strip()
+        if not pname:
+            continue
+        rac = float(item.get("rac") or 0.0)
+        mag = float(item.get("magnitude") or 0.0)
+        if pname.lower() == "total":
+            total_rac = rac
+            total_mag = mag
+            continue
+        nkey = _norm_proj_key(pname)
+        if nkey:
+            mag_by_norm[nkey] = {"name": pname, "rac": rac, "magnitude": mag}
+
+    if total_mag <= 0.0 and mag_by_norm:
+        total_mag = sum(v["magnitude"] for v in mag_by_norm.values())
+    if total_rac <= 0.0 and mag_by_norm:
+        total_rac = sum(v["rac"] for v in mag_by_norm.values())
+
+    projects = []
+    matched_mag_keys = set()
+    seen_display_keys = {}
+    if isinstance(projects_map, dict):
+        for key, info in projects_map.items():
+            if not isinstance(info, dict):
+                continue
+            status = str(info.get("status") or "Active")
+            st_low = status.lower()
+            # Filter out historical Deleted / Removed whitelist entries
+            if any(tok in st_low for tok in ("deleted", "removed")):
+                continue
+
+            disp_name = str(info.get("display_name") or key).strip()
+            k_norm = _norm_proj_key(key)
+            d_norm = _norm_proj_key(disp_name)
+            m = mag_by_norm.get(k_norm) or mag_by_norm.get(d_norm) or {}
+            if k_norm in mag_by_norm:
+                matched_mag_keys.add(k_norm)
+            if d_norm in mag_by_norm:
+                matched_mag_keys.add(d_norm)
+
+            rac = float(m.get("rac") or 0.0)
+            mag = float(m.get("magnitude") or 0.0)
+            share = (mag / total_mag * 100.0) if total_mag > 0 else 0.0
+            entry = {
+                "name": str(key),
+                "display_name": disp_name,
+                "status": status,
+                "rac": rac,
+                "magnitude": mag,
+                "share_pct": share,
+                "url": str(info.get("display_url") or info.get("url") or ""),
+                "raw": {**info, "your_rac": rac, "your_magnitude": mag},
+            }
+
+            # Deduplicate if an older alias shares the same normalized display name
+            dedup_key = d_norm or k_norm
+            prev_idx = seen_display_keys.get(dedup_key)
+            if prev_idx is not None:
+                prev = projects[prev_idx]
+                prev_active = "grey" not in prev["status"].lower()
+                cur_active = "grey" not in st_low
+                if (cur_active and not prev_active) or (entry["magnitude"] > prev["magnitude"]):
+                    projects[prev_idx] = entry
+            else:
+                seen_display_keys[dedup_key] = len(projects)
+                projects.append(entry)
+
+    # Include any projects from explainmagnitude not present in listprojects
+    for nkey, m in mag_by_norm.items():
+        if nkey in matched_mag_keys:
+            continue
+        mag = m["magnitude"]
+        share = (mag / total_mag * 100.0) if total_mag > 0 else 0.0
+        projects.append({
+            "name": m["name"],
+            "display_name": m["name"],
+            "status": "Active",
+            "rac": m["rac"],
+            "magnitude": mag,
+            "share_pct": share,
+            "url": "",
+            "raw": m,
+        })
+
+    projects.sort(key=lambda p: (-p["magnitude"], -p["rac"], p["display_name"].lower()))
+    active_cnt = sum(1 for p in projects if "grey" not in p["status"].lower())
+    earning_cnt = sum(1 for p in projects if p["magnitude"] > 0)
+    return {
+        "superblock": sb_info,
+        "total_rac": total_rac,
+        "total_magnitude": total_mag,
+        "active_project_count": active_cnt,
+        "earning_project_count": earning_cnt,
+        "projects": projects,
+    }
+
+
+def _parse_hr_date(date_str):
+    """Parse Gridcoin TimestampToHRDate ('MM-DD-YYYY HH:MM:SS' or ISO) into unix ts for sorting."""
+    s = str(date_str or "").strip()
+    if not s or s == "-":
+        return 0.0
+    for fmt in ("%m-%d-%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%SZ", "%m-%d-%Y"):
+        try:
+            return datetime.datetime.strptime(s, fmt).timestamp()
+        except ValueError:
+            continue
+    return 0.0
+
+
+def normalize_polls(raw_polls):
+    """Normalize `listpolls` output (newest expiration first)."""
+    out = []
+    for p in (raw_polls if isinstance(raw_polls, list) else []):
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("id") or "").strip()
+        resp_type = str(p.get("response_type") or "Single Choice")
+        choices = []
+        for ch in (p.get("choices") or []):
+            if isinstance(ch, dict):
+                choices.append({"id": int(ch.get("id") or 0), "label": str(ch.get("label") or "")})
+        exp_str = str(p.get("expiration") or "-")
+        out.append({
+            "id": pid,
+            "id_short": (pid[:10] + "…" + pid[-6:]) if len(pid) > 18 else pid,
+            "title": str(p.get("title") or "(untitled poll)"),
+            "question": str(p.get("question") or ""),
+            "url": str(p.get("url") or ""),
+            "poll_type": str(p.get("poll_type") or ""),
+            "weight_type": str(p.get("weight_type") or ""),
+            "response_type": resp_type,
+            "is_multi": "multiple" in resp_type.lower(),
+            "duration_days": int(p.get("duration_days") or 0),
+            "expiration": exp_str,
+            "expiration_ts": _parse_hr_date(exp_str),
+            "timestamp": str(p.get("timestamp") or "-"),
+            "votes": int(p.get("votes") or 0),
+            "choices": choices,
+            "expired": False,
+            "top_choice": "",
+            "validated": None,
+            "vote_percent_avw": None,
+            "result_summary": "",
+            "raw": p,
+        })
+    out.sort(key=lambda item: item.get("expiration_ts", 0.0), reverse=True)
+    return out
+
+
+def apply_poll_result_to_entry(poll_entry, res):
+    """Enrich a normalized poll entry with winner, AVW %, and expired/validated status."""
+    if not isinstance(res, dict):
+        return poll_entry
+    expired = bool(res.get("poll_expired"))
+    top = str(res.get("top_choice") or "").strip()
+    validated = res.get("poll_results_validated")
+    avw = res.get("vote_percent_avw")
+    votes = res.get("votes")
+    if isinstance(votes, int):
+        poll_entry["votes"] = votes
+    poll_entry["expired"] = expired
+    poll_entry["top_choice"] = top
+    poll_entry["validated"] = validated
+    poll_entry["vote_percent_avw"] = float(avw) if isinstance(avw, (int, float)) else None
+
+    avw_tag = f" ({float(avw):.0f}%)" if isinstance(avw, (int, float)) else ""
+    if expired:
+        if validated is False:
+            poll_entry["result_summary"] = f"No quorum ({top})" if top else "No quorum"
+        elif top:
+            poll_entry["result_summary"] = f"✓ {top}{avw_tag}"
+        else:
+            poll_entry["result_summary"] = "No votes"
+    else:
+        poll_entry["result_summary"] = f"▸ {top}{avw_tag}" if top else "Active"
+    return poll_entry
+
+
+def enrich_polls_with_results(node_cfg, polls, max_fetch=15, chunk_size=5, time_budget=2.5, timeout=4.0):
+    """Incrementally batch-fetch `getpollresults` without ever stalling or failing poll listing."""
+    if not polls:
+        return polls
+    nkey = _node_cache_key(node_cfg)
+    to_fetch = []
+    with _POLL_LOCK:
+        cache = _POLL_RESULTS_CACHE.setdefault(nkey, {})
+        for p in polls:
+            pid = p.get("id")
+            if not pid:
+                continue
+            cached = cache.get(pid)
+            if cached and cached.get("poll_expired"):
+                apply_poll_result_to_entry(p, cached)
+            elif len(to_fetch) < max_fetch:
+                to_fetch.append(p)
+
+    deadline = time.monotonic() + float(time_budget)
+    for start in range(0, len(to_fetch), max(1, int(chunk_size))):
+        if time.monotonic() >= deadline:
+            break
+        chunk = to_fetch[start:start + chunk_size]
+        calls = [("getpollresults", [p["id"]]) for p in chunk]
+        rem_t = max(1.5, min(float(timeout), deadline - time.monotonic() + 1.0))
+        try:
+            batch_res = rpc_batch(node_cfg, calls, timeout=rem_t)
+        except Exception:
+            break
+        with _POLL_LOCK:
+            cache = _POLL_RESULTS_CACHE.setdefault(nkey, {})
+            for idx, p in enumerate(chunk):
+                res, err = batch_res.get(idx, (None, "missing"))
+                if isinstance(res, dict) and not err:
+                    apply_poll_result_to_entry(p, res)
+                    if res.get("poll_expired"):
+                        cache[p["id"]] = res
+
+    now_ts = time.time()
+    for p in polls:
+        if not p.get("result_summary"):
+            exp_ts = p.get("expiration_ts", 0.0)
+            if exp_ts > 0 and exp_ts < now_ts:
+                p["expired"] = True
+                p["result_summary"] = "Finished (click Results)"
+
+    active_p = [p for p in polls if not p.get("expired")]
+    finished_p = [p for p in polls if p.get("expired")]
+    active_p.sort(key=lambda item: item.get("expiration_ts", 0.0), reverse=True)
+    finished_p.sort(key=lambda item: item.get("expiration_ts", 0.0), reverse=True)
+    return active_p + finished_p
+
+
+def get_poll_results(node_cfg, poll_id, timeout=8.0):
+    """Fetch detailed results for a single poll (`getpollresults`)."""
+    pid = (poll_id or "").strip()
+    if not pid:
+        return None, "Missing poll ID."
+    try:
+        res = rpc_call(node_cfg, "getpollresults", [pid], timeout=timeout)
+        return (res if isinstance(res, dict) else {"result": res}), ""
+    except Exception as exc:
+        return None, redact_secrets(str(exc))
+
+
+def vote_poll(node_cfg, poll_id, choice_ids, timeout=12.0):
+    """Cast a vote on an active poll via `votebyid(poll_id, choice_id...)`."""
+    pid = (poll_id or "").strip()
+    if not pid:
+        return False, "Missing poll ID."
+    ids = []
+    for cid in (choice_ids or []):
+        try:
+            ids.append(int(cid))
+        except (TypeError, ValueError):
+            return False, f"Invalid choice ID: {cid}"
+    if not ids:
+        return False, "Select at least one choice to vote."
+    try:
+        res = rpc_call(node_cfg, "votebyid", [pid] + ids, timeout=timeout)
+        return True, res
+    except Exception as exc:
+        return False, redact_secrets(str(exc))
+
+
 def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info, beacon_info):
     """Combine Gridcoin RPC dicts into a clean, resilient summary structure."""
     ci = chain_info if isinstance(chain_info, dict) else {}
@@ -828,6 +1122,7 @@ def poll_node_snapshot(
     log_buffer_lines=150,
     fetch_log=True,
     active_tab="blocks",
+    polls_show_finished=False,
     timeout=6.0,
 ):
     """Fetch a complete live snapshot of a Gridcoin daemon (via loopback or encrypted SSH tunnel)."""
@@ -843,6 +1138,12 @@ def poll_node_snapshot(
         core_calls.append(("listtransactions", ["*", int(tx_count or 40), 0, True]))
     elif active_tab == "peers":
         core_calls.append(("getpeerinfo", []))
+    elif active_tab == "research":
+        core_calls.append(("superblockage", []))
+        core_calls.append(("explainmagnitude", []))
+        core_calls.append(("listprojects", [True]))
+    elif active_tab == "polls":
+        core_calls.append(("listpolls", [bool(polls_show_finished)]))
 
     rpc_err = ""
     auth_req = False
@@ -874,6 +1175,8 @@ def poll_node_snapshot(
             "blocks": [],
             "transactions": [],
             "peers": [],
+            "research": {},
+            "polls": [],
             "log_entries": log_entries,
             "log_error": log_error,
             "timestamp": time.time(),
@@ -889,6 +1192,8 @@ def poll_node_snapshot(
             "blocks": [],
             "transactions": [],
             "peers": [],
+            "research": {},
+            "polls": [],
             "log_entries": log_entries,
             "log_error": log_error,
             "timestamp": time.time(),
@@ -905,6 +1210,8 @@ def poll_node_snapshot(
     blocks = []
     txs = []
     peers = []
+    research = {}
+    polls = []
     if active_tab == "blocks":
         blocks = get_recent_blocks(node_cfg, summary["blocks"], count=block_count, timeout=timeout)
     elif active_tab == "transactions":
@@ -913,6 +1220,14 @@ def poll_node_snapshot(
     elif active_tab == "peers":
         raw_peers, _ = res.get(6, ([], None))
         peers = normalize_peers(raw_peers)
+    elif active_tab == "research":
+        sb_age, _ = res.get(6, ({}, None))
+        exp_mag, _ = res.get(7, ([], None))
+        proj_map, _ = res.get(8, ({}, None))
+        research = normalize_research_data(sb_age, exp_mag, proj_map)
+    elif active_tab == "polls":
+        raw_polls, _ = res.get(6, ([], None))
+        polls = enrich_polls_with_results(node_cfg, normalize_polls(raw_polls), timeout=timeout)
 
     return {
         "online": True,
@@ -920,6 +1235,8 @@ def poll_node_snapshot(
         "blocks": blocks,
         "transactions": txs,
         "peers": peers,
+        "research": research,
+        "polls": polls,
         "log_entries": log_entries,
         "log_error": log_error,
         "timestamp": time.time(),

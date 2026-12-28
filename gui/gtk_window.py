@@ -11,6 +11,7 @@ from core import config_manager, gridcoin_rpc, ssh_remote, ssh_tunnel
 from core.version import APP_VERSION
 from gui.gtk_dialogs import AboutDialog, DetailInspectorDialog, HelpDialog, SshSecretDialog
 from gui.gtk_log import DebugLogPanel
+from gui.gtk_research_polls import PollVoteDialog, PollsPanel, ResearchPanel
 from gui.gtk_settings import SettingsDialog
 from gui.gtk_tabs import BlocksPanel, PeersPanel, TransactionsPanel
 from gui.gtk_theme import PRESET_THEMES, build_css, load_css_provider, resolve_theme
@@ -43,6 +44,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         self.connect("close-request", self._on_close_request)
         self.node_idx = 0
         self._fetching = False
+        self._poll_seq = 0
         self._pending_refresh = False
         self._syncing_nodes = False
         self._timer_id = None
@@ -154,6 +156,8 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         add_item(col_left, "🧱 Recent Blocks (1)", lambda *_: self.stack.set_visible_child_name("blocks"))
         add_item(col_left, "⇄ Transactions (2)", lambda *_: self.stack.set_visible_child_name("transactions"))
         add_item(col_left, "🌐 Network Peers (3)", lambda *_: self.stack.set_visible_child_name("peers"))
+        add_item(col_left, "🔬 Research & Projects (4)", lambda *_: self.stack.set_visible_child_name("research"))
+        add_item(col_left, "🗳 Polls & Voting (5)", lambda *_: self.stack.set_visible_child_name("polls"))
         add_item(col_left, "🔑 Unlock SSH Auth", lambda *_: self._prompt_ssh_secret())
 
         add_hdr(col_right, "APPLICATION")
@@ -199,10 +203,18 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         self.blocks_panel = BlocksPanel(on_inspect=self._inspect_block)
         self.txs_panel = TransactionsPanel(on_inspect=self._inspect_tx)
         self.peers_panel = PeersPanel(on_inspect=self._inspect_peer)
+        self.research_panel = ResearchPanel(on_inspect=self._inspect_project)
+        self.polls_panel = PollsPanel(
+            on_vote=self._open_poll_vote,
+            on_inspect=self._inspect_poll,
+            on_filter_changed=lambda *_: self._poll_async(force=True),
+        )
 
         self.stack.add_titled(self.blocks_panel, "blocks", "Recent Blocks")
         self.stack.add_titled(self.txs_panel, "transactions", "Transactions")
         self.stack.add_titled(self.peers_panel, "peers", "Peers")
+        self.stack.add_titled(self.research_panel, "research", "Research")
+        self.stack.add_titled(self.polls_panel, "polls", "Polls")
         center_card.append(self.stack)
 
         self.log_panel = DebugLogPanel()
@@ -217,7 +229,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         main_box.append(self.main_paned)
         self._apply_log_height()
 
-        self.stack.connect("notify::visible-child-name", lambda *_: self._poll_async())
+        self.stack.connect("notify::visible-child-name", lambda *_: self._poll_async(force=True))
         self._poll_async()
         self._restart_timer()
 
@@ -342,6 +354,12 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             return True
         if keyval == Gdk.KEY_3:
             self.stack.set_visible_child_name("peers")
+            return True
+        if keyval == Gdk.KEY_4:
+            self.stack.set_visible_child_name("research")
+            return True
+        if keyval == Gdk.KEY_5:
+            self.stack.set_visible_child_name("polls")
             return True
         if keyval in (Gdk.KEY_t, Gdk.KEY_T) and not ctrl_mod:
             self._cycle_theme()
@@ -496,14 +514,46 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         ]
         DetailInspectorDialog(self, f"Peer {p.get('addr', '')}", pairs, p.get("raw", p)).present()
 
-    def _poll_async(self):
+    def _inspect_project(self, proj):
+        pairs = [
+            ("Project", proj.get("display_name") or proj.get("name")),
+            ("Short Name", proj.get("name", "")),
+            ("Status", proj.get("status", "")),
+            ("Your RAC", f"{float(proj.get('rac') or 0.0):,.2f}"),
+            ("Your Magnitude", f"{float(proj.get('magnitude') or 0.0):.2f}"),
+            ("Magnitude Share", f"{float(proj.get('share_pct') or 0.0):.2f}%"),
+            ("URL", proj.get("url") or "-"),
+        ]
+        DetailInspectorDialog(self, f"Project — {proj.get('display_name', '')}", pairs, proj.get("raw", proj)).present()
+
+    def _inspect_poll(self, poll):
+        pairs = [
+            ("Title", poll.get("title", "")),
+            ("Question", poll.get("question", "")),
+            ("Poll ID", poll.get("id", "")),
+            ("Type", poll.get("poll_type", "")),
+            ("Weight Type", poll.get("weight_type", "")),
+            ("Response Mode", poll.get("response_type", "")),
+            ("Votes", poll.get("votes", 0)),
+            ("Expires", poll.get("expiration", "")),
+            ("URL", poll.get("url") or "-"),
+        ]
+        DetailInspectorDialog(self, f"Poll — {poll.get('title', '')}", pairs, poll.get("raw", poll)).present()
+
+    def _open_poll_vote(self, poll):
+        node, _ = self._active_node()
+        PollVoteDialog(self, node, poll, self._last_summary, on_voted=self._on_wallet_action_done).present()
+
+    def _poll_async(self, force=False):
         if self._closing:
             return
-        if self._fetching:
+        if self._fetching and not force:
             self._pending_refresh = True
             return
         self._fetching = True
         self._pending_refresh = False
+        self._poll_seq += 1
+        seq = self._poll_seq
 
         node, _ = self._active_node()
         node_snap = dict(node)
@@ -512,6 +562,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         tx_count = int(self.cfg.get("tx_count", 40))
         log_buf = int(self.cfg.get("log_buffer_lines", 150))
         fetch_log = int(self.cfg.get("log_lines", 8)) > 0
+        polls_fin = self.polls_panel.show_finished()
         timeout = float(self.cfg.get("rpc_timeout", 6.0))
 
         def _worker():
@@ -523,17 +574,20 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
                     log_buffer_lines=log_buf,
                     fetch_log=fetch_log,
                     active_tab=active_tab,
+                    polls_show_finished=polls_fin,
                     timeout=timeout,
                 )
-                GLib.idle_add(self._on_poll_done, node_snap, active_tab, snap, None, False)
+                GLib.idle_add(self._on_poll_done, seq, node_snap, active_tab, snap, None, False)
             except PermissionError as exc:
-                GLib.idle_add(self._on_poll_done, node_snap, active_tab, None, str(exc), True)
+                GLib.idle_add(self._on_poll_done, seq, node_snap, active_tab, None, str(exc), True)
             except Exception as exc:
-                GLib.idle_add(self._on_poll_done, node_snap, active_tab, None, str(exc), False)
+                GLib.idle_add(self._on_poll_done, seq, node_snap, active_tab, None, str(exc), False)
 
         threading.Thread(target=_worker, name="gridcoin-poll", daemon=True).start()
 
-    def _on_poll_done(self, node_snap, active_tab, snap, err_msg, auth_required):
+    def _on_poll_done(self, seq, node_snap, active_tab, snap, err_msg, auth_required):
+        if seq != self._poll_seq:
+            return False
         self._fetching = False
         if self._closing:
             return False
@@ -577,6 +631,10 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
                 self.txs_panel.update(snap.get("transactions", []))
             elif active_tab == "peers":
                 self.peers_panel.update(snap.get("peers", []))
+            elif active_tab == "research":
+                self.research_panel.update(snap.get("research", {}))
+            elif active_tab == "polls":
+                self.polls_panel.update(snap.get("polls", []))
             self.log_panel.update(
                 snap.get("log_entries", []),
                 node_name=node_snap.get("name"),
