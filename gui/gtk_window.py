@@ -15,6 +15,13 @@ from gui.gtk_settings import SettingsDialog
 from gui.gtk_tabs import BlocksPanel, PeersPanel, TransactionsPanel
 from gui.gtk_theme import PRESET_THEMES, build_css, load_css_provider, resolve_theme
 from gui.gtk_wallet import WalletSummaryPanel
+from gui.gtk_wallet_dialogs import (
+    BackupWalletDialog,
+    BeaconDialog,
+    ReceiveAddressDialog,
+    SendGrcDialog,
+    WalletUnlockDialog,
+)
 
 
 class GridcoinMonitorWindow(Gtk.ApplicationWindow):
@@ -43,6 +50,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         self._modal_scrim_depth = 0
         self._closing = False
         self._prompted_ssh = set()
+        self._last_summary = {}
 
         settings = Gtk.Settings.get_default()
         if settings is not None:
@@ -134,7 +142,14 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             col.append(b)
             return b
 
-        add_hdr(col_left, "NODE & VIEWS")
+        add_hdr(col_left, "WALLET & CONTROL")
+        add_item(col_left, "🔓 Lock / Unlock Wallet (U)", lambda *_: self._open_wallet_unlock())
+        add_item(col_left, "⬇ Receive Addresses (R)", lambda *_: self._open_receive())
+        add_item(col_left, "⬆ Send GRC (S)", lambda *_: self._open_send())
+        add_item(col_left, "📡 Beacon Status & Renew (B)", lambda *_: self._open_beacon())
+        add_item(col_left, "💾 Backup Wallet (K)", lambda *_: self._open_backup())
+        col_left.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        add_hdr(col_left, "VIEWS & CONNECTION")
         add_item(col_left, "↻ Refresh Now (F5)", lambda *_: self._poll_async())
         add_item(col_left, "🧱 Recent Blocks (1)", lambda *_: self.stack.set_visible_child_name("blocks"))
         add_item(col_left, "⇄ Transactions (2)", lambda *_: self.stack.set_visible_child_name("transactions"))
@@ -168,7 +183,10 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         self.set_child(self._root_overlay)
 
         # Top: Wallet & Node Overview
-        self.wallet_panel = WalletSummaryPanel(on_unlock_ssh=self._prompt_ssh_secret)
+        self.wallet_panel = WalletSummaryPanel(
+            on_unlock_ssh=self._prompt_ssh_secret,
+            on_action=self._on_wallet_quick_action,
+        )
         main_box.append(self.wallet_panel)
 
         # Center + Bottom split via Gtk.Paned
@@ -328,6 +346,21 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         if keyval in (Gdk.KEY_t, Gdk.KEY_T) and not ctrl_mod:
             self._cycle_theme()
             return True
+        if not ctrl_mod and keyval == Gdk.KEY_U:
+            self._open_wallet_unlock()
+            return True
+        if not ctrl_mod and keyval == Gdk.KEY_R:
+            self._open_receive()
+            return True
+        if not ctrl_mod and keyval == Gdk.KEY_S:
+            self._open_send()
+            return True
+        if not ctrl_mod and keyval == Gdk.KEY_B:
+            self._open_beacon()
+            return True
+        if not ctrl_mod and keyval == Gdk.KEY_K:
+            self._open_backup()
+            return True
         if keyval == Gdk.KEY_Left:
             self._switch_node(-1)
             return True
@@ -355,6 +388,49 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
 
     def _open_about(self, *_):
         AboutDialog(self).present()
+
+    def _on_wallet_quick_action(self, action):
+        if action == "unlock":
+            self._open_wallet_unlock()
+        elif action == "receive":
+            self._open_receive()
+        elif action == "send":
+            self._open_send()
+        elif action == "beacon":
+            self._open_beacon()
+        elif action == "backup":
+            self._open_backup()
+
+    def _on_wallet_action_done(self, toast_msg):
+        if toast_msg:
+            self._show_toast(toast_msg)
+        self._poll_async()
+
+    def _open_wallet_unlock(self, *_):
+        node, _ = self._active_node()
+        WalletUnlockDialog(self, node, self._last_summary, on_done=self._on_wallet_action_done).present()
+
+    def _open_receive(self, *_):
+        node, _ = self._active_node()
+        ReceiveAddressDialog(self, node, on_toast=self._show_toast).present()
+
+    def _open_send(self, *_):
+        node, _ = self._active_node()
+        SendGrcDialog(
+            self,
+            node,
+            self._last_summary,
+            on_sent=self._on_wallet_action_done,
+            on_open_unlock=self._open_wallet_unlock,
+        ).present()
+
+    def _open_beacon(self, *_):
+        node, _ = self._active_node()
+        BeaconDialog(self, node, on_done=self._on_wallet_action_done).present()
+
+    def _open_backup(self, *_):
+        node, _ = self._active_node()
+        BackupWalletDialog(self, node, on_done=self._on_wallet_action_done).present()
 
     def _prompt_ssh_secret(self, *_):
         node, _ = self._active_node()
@@ -488,6 +564,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
                     self._prompt_ssh_secret()
         else:
             s = snap["summary"]
+            self._last_summary = dict(s)
             stk_lbl = "● Staking" if s.get("staking") else ("⏳ Syncing" if s.get("syncing") else "○ Idle")
             self.lbl_stats.set_text(
                 f"{str(s.get('chain', 'main')).title()}  •  Block {s.get('blocks', 0):,}  •  "

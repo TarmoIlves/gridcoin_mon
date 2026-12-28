@@ -184,10 +184,13 @@ class TestLauncherAndTuiRendering(unittest.TestCase):
             "log_error": "",
         }
         for width in (76, 100, 160):
-            for tab_idx in (0, 1, 2):
-                frame = build_dashboard(cfg, 0, tab_idx, 0, snap, term_width=width, term_height=28)
-                for line in frame.splitlines():
-                    self.assertEqual(visible_len(line), width, f"Width mismatch at w={width}, tab={tab_idx}: {line!r}")
+            for height in (20, 24, 28, 40):
+                for tab_idx in (0, 1, 2):
+                    frame = build_dashboard(cfg, 0, tab_idx, 0, snap, term_width=width, term_height=height)
+                    frame_lines = frame.splitlines()
+                    self.assertLessEqual(len(frame_lines), height, f"Height overflow at {width}x{height}, tab={tab_idx}")
+                    for line in frame_lines:
+                        self.assertEqual(visible_len(line), width, f"Width mismatch at w={width}, tab={tab_idx}: {line!r}")
 
         # Verify log_lines=0 hides DEBUG.LOG cleanly
         cfg["log_lines"] = 0

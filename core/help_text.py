@@ -8,6 +8,13 @@ SHORTCUT_SECTIONS = [
         ("Enter / v", "Inspect selected Block, Transaction, or Peer details"),
         ("F5 / r", "Force immediate refresh"),
     ]),
+    ("Wallet Controls", [
+        ("U / Menu → Unlock / Lock", "Unlock (Staking Only or Full) or Lock encrypted wallet"),
+        ("R / Menu → Receive", "View receive addresses, copy, or generate a new address"),
+        ("S / Menu → Send GRC", "Validate recipient & send GRC with explicit confirmation"),
+        ("B / Menu → Beacon", "Inspect beacon status & advertise / renew beacon"),
+        ("K / Menu → Backup Wallet", "Trigger server-side backupwallet (wallet.dat & config)"),
+    ]),
     ("debug.log Panel", [
         ("l (TUI) / Filter dropdown", "Cycle severity filter (All / Warn+Err / Errors Only)"),
         ("/ (TUI) / Search box", "Filter debug.log lines by keyword"),

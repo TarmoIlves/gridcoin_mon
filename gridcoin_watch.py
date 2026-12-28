@@ -9,9 +9,14 @@ import tty
 
 from cli.terminal_box import get_terminal_size, read_key
 from cli.terminal_dialogs import (
+    prompt_backup_wallet,
+    prompt_beacon_status,
     prompt_log_search,
+    prompt_receive_addresses,
+    prompt_send_grc,
     prompt_settings,
     prompt_ssh_secret,
+    prompt_wallet_unlock,
     show_detail_inspector,
     show_help_view,
 )
@@ -29,7 +34,7 @@ class _RawTerminal:
         if self._fd is None:
             return
         self._old = termios.tcgetattr(self._fd)
-        tty.setraw(self._fd)
+        tty.setcbreak(self._fd)
         # Alternate screen, hide cursor, enable SGR mouse
         sys.stdout.write("\033[?1049h\033[?25l\033[?1000h\033[?1006h")
         sys.stdout.flush()
@@ -250,6 +255,47 @@ def main():
                     show_detail_inspector(title, it)
                     term.enter()
                     last_frame = ""
+            elif action == "WALLET_UNLOCK":
+                node, _ = active_node()
+                term.leave()
+                msg = prompt_wallet_unlock(node, (snap or {}).get("summary", {}))
+                term.enter()
+                last_frame = ""
+                if msg:
+                    toast, toast_until = msg[:40], time.monotonic() + 3.0
+                    trigger_poll()
+            elif action == "WALLET_RECEIVE":
+                node, _ = active_node()
+                term.leave()
+                prompt_receive_addresses(node)
+                term.enter()
+                last_frame = ""
+            elif action == "WALLET_SEND":
+                node, _ = active_node()
+                term.leave()
+                msg = prompt_send_grc(node, (snap or {}).get("summary", {}))
+                term.enter()
+                last_frame = ""
+                if msg:
+                    toast, toast_until = msg[:40], time.monotonic() + 3.0
+                    trigger_poll()
+            elif action == "WALLET_BEACON":
+                node, _ = active_node()
+                term.leave()
+                msg = prompt_beacon_status(node)
+                term.enter()
+                last_frame = ""
+                if msg:
+                    toast, toast_until = msg[:40], time.monotonic() + 3.0
+                    trigger_poll()
+            elif action == "WALLET_BACKUP":
+                node, _ = active_node()
+                term.leave()
+                msg = prompt_backup_wallet(node)
+                term.enter()
+                last_frame = ""
+                if msg:
+                    toast, toast_until = msg[:40], time.monotonic() + 3.0
             elif action == "HELP":
                 term.leave()
                 show_help_view()

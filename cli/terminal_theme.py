@@ -1,4 +1,4 @@
-"""ANSI terminal styling helpers for Gridcoin Monitor TUI."""
+"""ANSI terminal styling helpers for Gridcoin Monitor TUI (matching boinc-watch aesthetic)."""
 
 import os
 from core.themes import hex_to_rgb, resolve_theme
@@ -28,19 +28,29 @@ def supports_truecolor():
     return ("truecolor" in ct) or ("24bit" in ct) or ("256color" in term and term != "linux")
 
 
+def paint_bg(text, bg_ansi):
+    """Apply background color across a string containing nested RESET escapes."""
+    if not bg_ansi:
+        return text
+    return f"{bg_ansi}{text.replace(RESET, RESET + bg_ansi)}{RESET}"
+
+
 def get_ansi_palette(cfg):
     th = resolve_theme(cfg)
     if supports_truecolor():
-        ar, ag, ab = hex_to_rgb(th["accent_hex"], (0, 215, 255))
+        ar, ag, ab = hex_to_rgb(th["accent_hex"], (0, 215, 55))
         accent = f"\033[38;2;{ar};{ag};{ab}m"
         br, bg, bb = hex_to_rgb(th["bg_hex"], (0, 27, 51))
-        alt_bg = f"\033[48;2;{min(255, br + 12)};{min(255, bg + 14)};{min(255, bb + 18)}m"
+        bg_ansi = f"\033[48;2;{br};{bg};{bb}m"
+        alt_bg = f"\033[48;2;{min(255, br + 10)};{min(255, bg + 12)};{min(255, bb + 16)}m"
     else:
         accent = BRIGHT_CYAN
+        bg_ansi = ""
         alt_bg = ""
     return {
         "accent": accent,
-        "border": accent,
+        "border": GRAY,
+        "bg": bg_ansi,
         "alt_bg": alt_bg,
         "ok": BRIGHT_GREEN,
         "warn": BRIGHT_YELLOW,

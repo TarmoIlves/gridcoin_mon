@@ -4,7 +4,7 @@ import getpass
 import json
 
 from cli.terminal_theme import BOLD, BRIGHT_CYAN, BRIGHT_GREEN, BRIGHT_RED, BRIGHT_YELLOW, GRAY, RESET
-from core import config_manager, gridcoin_rpc, ssh_remote
+from core import config_manager, gridcoin_rpc, ssh_remote, wallet_actions
 from core.help_text import format_help_plain
 from core.themes import PRESET_THEMES
 
@@ -228,3 +228,210 @@ def _edit_node_prompt(node):
         "rpc_user": ruser,
         "rpc_password": rpass,
     })
+
+
+def prompt_wallet_unlock(node_cfg, summary):
+    """Interactive cooked-mode Wallet Lock / Unlock prompt (passphrase kept strictly in memory)."""
+    _clear_screen()
+    s = summary or {}
+    lock_state = s.get("lock_state", "locked")
+    print(f"{BOLD}{BRIGHT_CYAN}WALLET LOCK / UNLOCK — {node_cfg.get('name', 'Node')}{RESET}\n")
+
+    if lock_state == "unencrypted":
+        print(f"{BRIGHT_YELLOW}Wallet is unencrypted (cannot lock/unlock).{RESET}")
+        try:
+            input("\nPress Enter to return...")
+        except (EOFError, KeyboardInterrupt):
+            pass
+        return ""
+
+    if lock_state in ("staking", "unlocked"):
+        print(f"Current status: {BRIGHT_GREEN}{s.get('lock_label', 'Unlocked')}{RESET}")
+        try:
+            ans = input("\nLock wallet now? [y/N]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+        if ans in ("y", "yes"):
+            ok, msg = wallet_actions.lock_wallet(node_cfg)
+            c = BRIGHT_GREEN if ok else BRIGHT_RED
+            print(f"\n{c}{msg}{RESET}")
+            try:
+                input("Press Enter to return...")
+            except (EOFError, KeyboardInterrupt):
+                pass
+            return msg if ok else ""
+        return ""
+
+    print(f"Current status: {BRIGHT_YELLOW}Locked{RESET}")
+    print(f"{GRAY}Passphrase is sent over SSH tunnel / localhost and NEVER written to disk.{RESET}\n")
+    try:
+        pw = getpass.getpass("Wallet passphrase (empty to cancel): ")
+        if not pw:
+            return ""
+        mode = input("Unlock mode: [1] Staking Only (recommended)  [2] Full (allows sending) [1]: ").strip() or "1"
+        staking_only = mode != "2"
+        print("\nDuration presets:")
+        for idx, (lbl, _secs) in enumerate(wallet_actions.UNLOCK_DURATION_PRESETS, 1):
+            print(f"  [{idx}] {lbl}")
+        def_idx = len(wallet_actions.UNLOCK_DURATION_PRESETS) if staking_only else 1
+        d_raw = input(f"Select duration [1-{len(wallet_actions.UNLOCK_DURATION_PRESETS)}] ({def_idx}): ").strip()
+        d_i = (int(d_raw) - 1) if d_raw.isdigit() else (def_idx - 1)
+        if not (0 <= d_i < len(wallet_actions.UNLOCK_DURATION_PRESETS)):
+            d_i = def_idx - 1
+        secs = wallet_actions.UNLOCK_DURATION_PRESETS[d_i][1]
+    except (EOFError, KeyboardInterrupt):
+        return ""
+
+    ok, msg = wallet_actions.unlock_wallet(node_cfg, pw, timeout_sec=secs, staking_only=staking_only)
+    pw = ""
+    c = BRIGHT_GREEN if ok else BRIGHT_RED
+    print(f"\n{c}{msg}{RESET}")
+    try:
+        input("Press Enter to return...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    return msg if ok else ""
+
+
+def prompt_receive_addresses(node_cfg):
+    """View receiving addresses and optionally generate a new one."""
+    while True:
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}RECEIVE GRC — ADDRESSES ({node_cfg.get('name', 'Node')}){RESET}\n")
+        addrs, err = wallet_actions.list_receive_addresses(node_cfg)
+        if err:
+            print(f"{BRIGHT_RED}{err}{RESET}")
+        elif not addrs:
+            print(f"{GRAY}No receiving addresses yet.{RESET}")
+        else:
+            for idx, item in enumerate(addrs[:25], 1):
+                lbl = item["label"] or "(unlabeled)"
+                print(f"  {idx:>2}. {lbl:<18} {item['address']}  ({gridcoin_rpc.fmt_grc(item['amount'], 2)} GRC)")
+
+        print(f"\n{GRAY}[n] Generate new address   [Enter] Return{RESET}")
+        try:
+            cmd = input("> ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return
+        if cmd == "n":
+            try:
+                lbl = input("Optional label for new address: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                return
+            ok, res = wallet_actions.generate_new_address(node_cfg, label=lbl)
+            c = BRIGHT_GREEN if ok else BRIGHT_RED
+            print(f"\n{c}{'New address: ' + res if ok else res}{RESET}")
+            try:
+                input("Press Enter...")
+            except (EOFError, KeyboardInterrupt):
+                return
+        else:
+            return
+
+
+def prompt_send_grc(node_cfg, summary):
+    """Two-step validated Send GRC prompt with explicit confirmation."""
+    _clear_screen()
+    s = summary or {}
+    avail = float(s.get("balance") or 0.0)
+    print(f"{BOLD}{BRIGHT_CYAN}SEND GRC — {node_cfg.get('name', 'Node')}{RESET}\n")
+    print(f"Available balance: {BRIGHT_GREEN}{gridcoin_rpc.fmt_grc(avail, 6)} GRC{RESET}")
+    lock_state = s.get("lock_state", "locked")
+    if lock_state in ("locked", "staking"):
+        print(f"{BRIGHT_YELLOW}Warning: Wallet is {s.get('lock_label', lock_state)} — sending requires Full unlock ([U]).{RESET}")
+    print()
+
+    try:
+        addr = input("Recipient Gridcoin address (empty to cancel): ").strip()
+        if not addr:
+            return ""
+        ok_v, err_v, _info = wallet_actions.validate_address(node_cfg, addr)
+        if not ok_v:
+            print(f"{BRIGHT_RED}{err_v}{RESET}")
+            input("Press Enter...")
+            return ""
+        amt_raw = input("Amount in GRC: ").strip().replace(",", ".")
+        amt = round(float(amt_raw), 8)
+        if amt <= 0 or (avail > 0 and amt > avail):
+            print(f"{BRIGHT_RED}Invalid amount or exceeds available balance.{RESET}")
+            input("Press Enter...")
+            return ""
+        comment = input("Comment (optional): ").strip()
+        comment_to = input("Recipient label (optional): ").strip()
+        print(f"\n{BRIGHT_YELLOW}Confirm irreversible GRC transfer:{RESET}")
+        print(f"  Recipient : {addr}")
+        print(f"  Amount    : {amt:.8f} GRC")
+        if comment:
+            print(f"  Comment   : {comment}")
+        confirm = input("\nType YES to broadcast transaction: ").strip()
+    except (ValueError, EOFError, KeyboardInterrupt):
+        return ""
+
+    if confirm != "YES":
+        return ""
+
+    ok, res = wallet_actions.send_grc(node_cfg, addr, amt, comment=comment, comment_to=comment_to)
+    c = BRIGHT_GREEN if ok else BRIGHT_RED
+    print(f"\n{c}{'Sent! TxID: ' + res if ok else res}{RESET}")
+    try:
+        input("Press Enter to return...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    return f"Sent {amt:.4f} GRC" if ok else ""
+
+
+def prompt_beacon_status(node_cfg):
+    """Inspect beaconstatus and optionally advertise / renew beacon."""
+    _clear_screen()
+    print(f"{BOLD}{BRIGHT_CYAN}RESEARCHER BEACON STATUS — {node_cfg.get('name', 'Node')}{RESET}\n")
+    data, err = wallet_actions.get_beacon_status(node_cfg)
+    if err:
+        print(f"{BRIGHT_RED}{err}{RESET}")
+    else:
+        txt = json.dumps(data, indent=2, default=str)
+        for ln in txt.splitlines()[:35]:
+            print(ln)
+
+    print(f"\n{GRAY}[a] Advertise / Renew Beacon   [Enter] Return{RESET}")
+    try:
+        cmd = input("> ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return ""
+    if cmd != "a":
+        return ""
+    try:
+        ans = input("Send `advertisebeacon` (requires Full wallet unlock + small fee)? [y/N]: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return ""
+    if ans not in ("y", "yes"):
+        return ""
+    ok, res = wallet_actions.advertise_beacon(node_cfg)
+    c = BRIGHT_GREEN if ok else BRIGHT_RED
+    print(f"\n{c}{json.dumps(res, indent=2, default=str) if ok else res}{RESET}")
+    try:
+        input("Press Enter to return...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    return "Beacon advertised" if ok else ""
+
+
+def prompt_backup_wallet(node_cfg):
+    """Trigger server-side `backupwallet` with confirmation."""
+    _clear_screen()
+    print(f"{BOLD}{BRIGHT_CYAN}BACKUP WALLET — {node_cfg.get('name', 'Node')}{RESET}\n")
+    print("This runs `backupwallet` on the daemon, saving timestamped backups of")
+    print("wallet.dat, gridcoinresearch.conf, and gridcoinsettings.json into walletbackups/.\n")
+    try:
+        ans = input("Run backupwallet now? [y/N]: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return ""
+    if ans not in ("y", "yes"):
+        return ""
+    ok, res = wallet_actions.backup_wallet(node_cfg)
+    c = BRIGHT_GREEN if ok else BRIGHT_RED
+    print(f"\n{c}{json.dumps(res, indent=2, default=str) if ok else res}{RESET}")
+    try:
+        input("Press Enter to return...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    return "Wallet backup completed" if ok else ""

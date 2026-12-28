@@ -668,6 +668,7 @@ def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info,
     # Wallet lock state: Gridcoin omits `unlocked_until` when wallet is unencrypted;
     # 0 = locked, >0 = unlocked until timestamp (with staking_only in getstakinginfo/walletinfo).
     unlocked_until = wi.get("unlocked_until")
+    unlocked_until_ts = 0
     if unlocked_until is None:
         lock_state = "unencrypted"
         lock_label = "Unencrypted"
@@ -675,6 +676,7 @@ def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info,
         lock_state = "locked"
         lock_label = "Locked"
     else:
+        unlocked_until_ts = int(unlocked_until or 0)
         staking_only = bool(wi.get("staking_only") or si.get("staking_only"))
         if staking_only:
             lock_state = "staking"
@@ -803,6 +805,7 @@ def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info,
         "txcount": int(wi.get("txcount") or 0),
         "lock_state": lock_state,
         "lock_label": lock_label,
+        "unlocked_until": unlocked_until_ts,
         "staking": staking_active,
         "staking_enabled": staking_enabled,
         "staking_reason": staking_reason,

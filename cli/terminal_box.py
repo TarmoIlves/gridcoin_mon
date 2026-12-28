@@ -6,7 +6,7 @@ import select
 import shutil
 import sys
 
-from cli.terminal_theme import RESET
+from cli.terminal_theme import RESET, paint_bg
 
 MIN_BOX_WIDTH = 76
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -61,25 +61,32 @@ def pad_ansi(text, width, align="left"):
 
 def get_terminal_size():
     sz = shutil.get_terminal_size(fallback=(100, 32))
-    return max(MIN_BOX_WIDTH, sz.columns), max(20, sz.lines)
+    w = max(MIN_BOX_WIDTH, sz.columns - 1 if sz.columns > MIN_BOX_WIDTH else sz.columns)
+    h = max(20, sz.lines - 1 if sz.lines > 20 else sz.lines)
+    return w, h
 
 
-def box_top(width, border_color=""):
-    return f"{border_color}┌{'─' * (width - 2)}┐{RESET}"
+def box_top(width, border_color="", bg_ansi=""):
+    return paint_bg(f"{border_color}╭{'─' * (width - 2)}╮{RESET}", bg_ansi)
 
 
-def box_sep(width, border_color=""):
-    return f"{border_color}├{'─' * (width - 2)}┤{RESET}"
+def box_sep(width, border_color="", bg_ansi=""):
+    return paint_bg(f"{border_color}├{'─' * (width - 2)}┤{RESET}", bg_ansi)
 
 
-def box_bottom(width, border_color=""):
-    return f"{border_color}└{'─' * (width - 2)}┘{RESET}"
+def box_bottom(width, border_color="", bg_ansi=""):
+    return paint_bg(f"{border_color}╰{'─' * (width - 2)}╯{RESET}", bg_ansi)
 
 
-def box_row(content, width, border_color=""):
+def box_row(content, width, border_color="", bg_ansi="", row_bg=""):
     inner = width - 4
     padded = pad_ansi(content, inner, align="left")
-    return f"{border_color}│{RESET} {padded} {border_color}│{RESET}"
+    if row_bg and bg_ansi:
+        left_b = paint_bg(f"{border_color}│{RESET}", bg_ansi)
+        mid = paint_bg(f" {padded} ", row_bg)
+        right_b = paint_bg(f"{border_color}│{RESET}", bg_ansi)
+        return f"{left_b}{mid}{right_b}"
+    return paint_bg(f"{border_color}│{RESET} {padded} {border_color}│{RESET}", bg_ansi)
 
 
 def read_key(timeout=0.15):
@@ -152,16 +159,18 @@ def read_key(timeout=0.15):
         "k": "ROW_UP",
         "v": "INSPECT",
         "r": "REFRESH",
-        "R": "REFRESH",
+        "R": "WALLET_RECEIVE",
         "t": "CYCLE_THEME",
         "T": "CYCLE_THEME",
         "l": "CYCLE_LOG_FILTER",
         "L": "CYCLE_LOG_FILTER",
         "/": "LOG_SEARCH",
         "s": "SETTINGS",
-        "S": "SETTINGS",
+        "S": "WALLET_SEND",
         "u": "SSH_AUTH",
-        "U": "SSH_AUTH",
+        "U": "WALLET_UNLOCK",
+        "B": "WALLET_BEACON",
+        "K": "WALLET_BACKUP",
         "?": "HELP",
         "[": "PREV_NODE",
         "]": "NEXT_NODE",

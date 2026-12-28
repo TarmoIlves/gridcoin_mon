@@ -21,23 +21,54 @@ def _kv_row(key_text, val_text="-"):
 class WalletSummaryPanel(Gtk.Box):
     """Displays live Gridcoin wallet balances, staking health, and POR research summary."""
 
-    def __init__(self, on_unlock_ssh=None):
+    def __init__(self, on_unlock_ssh=None, on_action=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.add_css_class("card-box")
         self._on_unlock_ssh = on_unlock_ssh
+        self._on_action = on_action
 
-        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         lbl_title = Gtk.Label(label="WALLET & NODE OVERVIEW", xalign=0)
         lbl_title.add_css_class("section-title")
         self.lbl_transport = Gtk.Label(label="", xalign=0)
         self.lbl_transport.add_css_class("host-mode-pill")
         self.lbl_client = Gtk.Label(label="", xalign=1, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         self.lbl_client.add_css_class("muted")
+
+        self.btn_lock_toggle = Gtk.Button(label="🔓 Unlock", visible=False)
+        self.btn_lock_toggle.add_css_class("mini-btn")
+        self.btn_lock_toggle.set_tooltip_text("Unlock or Lock encrypted wallet (U)")
+        self.btn_lock_toggle.connect("clicked", lambda *_: self._fire("unlock"))
+
+        self.btn_receive = Gtk.Button(label="⬇ Receive", visible=False)
+        self.btn_receive.add_css_class("mini-btn")
+        self.btn_receive.set_tooltip_text("View or generate GRC receiving addresses (R)")
+        self.btn_receive.connect("clicked", lambda *_: self._fire("receive"))
+
+        self.btn_send = Gtk.Button(label="⬆ Send", visible=False)
+        self.btn_send.add_css_class("mini-btn")
+        self.btn_send.set_tooltip_text("Send GRC with confirmation (S)")
+        self.btn_send.connect("clicked", lambda *_: self._fire("send"))
+
+        self.btn_beacon = Gtk.Button(label="📡 Beacon", visible=False)
+        self.btn_beacon.add_css_class("mini-btn")
+        self.btn_beacon.set_tooltip_text("Inspect or advertise researcher beacon (B)")
+        self.btn_beacon.connect("clicked", lambda *_: self._fire("beacon"))
+
+        self.btn_backup = Gtk.Button(label="💾 Backup", visible=False)
+        self.btn_backup.add_css_class("mini-btn")
+        self.btn_backup.set_tooltip_text("Run server-side backupwallet (K)")
+        self.btn_backup.connect("clicked", lambda *_: self._fire("backup"))
+
         self.btn_ssh_auth = Gtk.Button(label="🔑 Unlock SSH", visible=False)
         self.btn_ssh_auth.add_css_class("suggested-action")
         self.btn_ssh_auth.add_css_class("mini-btn")
         self.btn_ssh_auth.connect("clicked", lambda *_: self._on_unlock_ssh() if self._on_unlock_ssh else None)
-        for w in (lbl_title, self.lbl_transport, self.lbl_client, self.btn_ssh_auth):
+        for w in (
+            lbl_title, self.lbl_transport, self.lbl_client,
+            self.btn_lock_toggle, self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup,
+            self.btn_ssh_auth,
+        ):
             hdr.append(w)
         self.append(hdr)
 
@@ -102,6 +133,10 @@ class WalletSummaryPanel(Gtk.Box):
             c_por.append(r)
         cols.append(c_por)
 
+    def _fire(self, action):
+        if self._on_action:
+            self._on_action(action)
+
     def _set_status_class(self, widget, cls):
         for c in ("status-ok", "status-warn", "status-err", "muted"):
             widget.remove_css_class(c)
@@ -123,6 +158,8 @@ class WalletSummaryPanel(Gtk.Box):
         self.lbl_client.set_text("Offline")
         self.lbl_error.set_text(f"Connection issue: {error_msg}")
         self.lbl_error.set_visible(True)
+        for b in (self.btn_lock_toggle, self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup):
+            b.set_visible(False)
         self.btn_ssh_auth.set_visible(bool(auth_required))
         self.sync_bar.set_visible(False)
         self.lbl_staking_state.set_text("Offline")
@@ -131,6 +168,11 @@ class WalletSummaryPanel(Gtk.Box):
     def update(self, node_cfg, summary):
         self.set_transport_badge(node_cfg)
         self.btn_ssh_auth.set_visible(False)
+        lock_state = summary.get("lock_state", "locked")
+        self.btn_lock_toggle.set_visible(lock_state != "unencrypted")
+        self.btn_lock_toggle.set_label("🔒 Lock" if lock_state in ("staking", "unlocked") else "🔓 Unlock")
+        for b in (self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup):
+            b.set_visible(True)
         warn = (summary.get("warnings") or "").strip()
         if warn:
             self.lbl_error.set_text(f"Daemon notice: {warn}")
