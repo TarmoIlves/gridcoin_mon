@@ -359,6 +359,24 @@ def build_css(
         border-radius: 8px;
         padding: 6px 12px;
     }}
+    .alert-banner-critical {{
+        background-color: rgba(239, 68, 68, 0.22);
+        border: 1px solid #ef4444;
+        border-radius: 8px;
+        padding: 6px 12px;
+    }}
+    .alert-banner-warn {{
+        background-color: rgba(245, 158, 11, 0.18);
+        border: 1px solid #f59e0b;
+        border-radius: 8px;
+        padding: 6px 12px;
+    }}
+    .alert-banner-info {{
+        background-color: alpha({accent_hex}, 0.14);
+        border: 1px solid alpha({accent_hex}, 0.45);
+        border-radius: 8px;
+        padding: 6px 12px;
+    }}
     .menu-section-title {{
         color: {accent_hex};
         font-weight: bold;

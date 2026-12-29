@@ -44,6 +44,28 @@ def clear_caches():
         _BLOCK_CACHE.clear()
     with _POLL_LOCK:
         _POLL_RESULTS_CACHE.clear()
+    with _UNLOCK_HINT_LOCK:
+        _UNLOCK_SCOPE_HINTS.clear()
+
+
+_UNLOCK_HINT_LOCK = threading.Lock()
+_UNLOCK_SCOPE_HINTS = {}  # _node_cache_key(node_cfg) -> "staking_only" | "full"
+
+
+def remember_unlock_scope(node_cfg, scope):
+    """Remember wallet unlock scope in memory for older daemons lacking `unlock_scope`."""
+    key = _node_cache_key(node_cfg)
+    with _UNLOCK_HINT_LOCK:
+        if scope in ("staking_only", "full"):
+            _UNLOCK_SCOPE_HINTS[key] = scope
+        else:
+            _UNLOCK_SCOPE_HINTS.pop(key, None)
+
+
+def get_unlock_scope_hint(node_cfg):
+    key = _node_cache_key(node_cfg)
+    with _UNLOCK_HINT_LOCK:
+        return _UNLOCK_SCOPE_HINTS.get(key)
 
 
 def _node_cache_key(node_cfg):
@@ -1055,7 +1077,7 @@ def vote_poll(node_cfg, poll_id, choice_ids, timeout=12.0):
         return False, redact_secrets(str(exc))
 
 
-def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info, beacon_info):
+def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info, beacon_info, unlock_scope_hint=None):
     """Combine Gridcoin RPC dicts into a clean, resilient summary structure."""
     ci = chain_info if isinstance(chain_info, dict) else {}
     wi = wallet_info if isinstance(wallet_info, dict) else {}
@@ -1077,9 +1099,11 @@ def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info,
     total = balance + stake + unconfirmed + immature
 
     # Wallet lock state: Gridcoin omits `unlocked_until` when wallet is unencrypted;
-    # 0 = locked, >0 = unlocked until timestamp (with staking_only in getstakinginfo/walletinfo).
+    # 0 = locked, >0 = unlocked until timestamp. Newer Gridcoin (>=5.5/dev) reports
+    # exact `unlock_scope` ("locked" | "staking_only" | "full") in getwalletinfo.
     unlocked_until = wi.get("unlocked_until")
     unlocked_until_ts = 0
+    lock_scope_known = True
     if unlocked_until is None:
         lock_state = "unencrypted"
         lock_label = "Unencrypted"
@@ -1088,13 +1112,34 @@ def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info,
         lock_label = "Locked"
     else:
         unlocked_until_ts = int(unlocked_until or 0)
-        staking_only = bool(wi.get("staking_only") or si.get("staking_only"))
-        if staking_only:
+        raw_scope = str(wi.get("unlock_scope") or "").strip().lower()
+        if raw_scope == "staking_only":
             lock_state = "staking"
             lock_label = "Staking Only"
+        elif raw_scope == "full":
+            lock_state = "unlocked"
+            lock_label = "Unlocked (Full)"
+        elif raw_scope == "locked":
+            lock_state = "locked"
+            lock_label = "Locked"
+        elif wi.get("staking_only") is not None or si.get("staking_only") is not None:
+            if bool(wi.get("staking_only") or si.get("staking_only")):
+                lock_state = "staking"
+                lock_label = "Staking Only"
+            else:
+                lock_state = "unlocked"
+                lock_label = "Unlocked (Full)"
+        elif unlock_scope_hint == "staking_only":
+            lock_state = "staking"
+            lock_label = "Staking Only"
+        elif unlock_scope_hint == "full":
+            lock_state = "unlocked"
+            lock_label = "Unlocked (Full)"
         else:
+            # Older daemon without `unlock_scope` unlocked externally: do not falsely claim Full Unlock
             lock_state = "unlocked"
             lock_label = "Unlocked"
+            lock_scope_known = False
 
     staking_active = bool(si.get("staking"))
     staking_enabled = bool(si.get("enabled", True))
@@ -1174,14 +1219,28 @@ def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info,
     researcher_status = str(si.get("researcher_status") or mi.get("researcher_status") or "").strip()
     beacon_status = "None"
     beacon_age_days = None
+    beacon_days_left = None
     if bi:
         active_b = bi.get("active")
         pending_b = bi.get("pending")
         if isinstance(active_b, list) and active_b:
             beacon_status = "Active"
             first = active_b[0] if isinstance(active_b[0], dict) else {}
-            if first.get("age"):
+            if first.get("age") is not None:
                 beacon_age_days = first.get("age")
+                try:
+                    age_v = float(beacon_age_days)
+                    age_d = (age_v / 86400.0) if age_v > 365.0 else age_v
+                    beacon_days_left = round(180.0 - age_d, 1)
+                except (TypeError, ValueError):
+                    pass
+            elif first.get("timestamp") is not None:
+                try:
+                    ts_b = float(first["timestamp"])
+                    if ts_b > 0:
+                        beacon_days_left = round(180.0 - max(0.0, (time.time() - ts_b) / 86400.0), 1)
+                except (TypeError, ValueError):
+                    pass
         elif isinstance(active_b, dict) and active_b:
             beacon_status = "Active"
         elif pending_b:
@@ -1225,6 +1284,7 @@ def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info,
         "txcount": int(wi.get("txcount") or 0),
         "lock_state": lock_state,
         "lock_label": lock_label,
+        "lock_scope_known": lock_scope_known,
         "unlocked_until": unlocked_until_ts,
         "staking": staking_active,
         "staking_enabled": staking_enabled,
@@ -1237,6 +1297,7 @@ def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info,
         "magnitude": magnitude,
         "beacon_status": beacon_status,
         "beacon_age": beacon_age_days,
+        "beacon_days_left": beacon_days_left,
         "uptime": None,
         "uptime_str": "",
         "auth_source": "",
@@ -1435,7 +1496,12 @@ def poll_node_snapshot(
     mining_info, _ = res.get(4, ({}, None))
     beacon_info, _ = res.get(5, ({}, None))
 
-    summary = _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info, beacon_info)
+    scope_hint = get_unlock_scope_hint(node_cfg)
+    summary = _build_summary(
+        chain_info, wallet_info, staking_info, net_info, mining_info, beacon_info, unlock_scope_hint=scope_hint
+    )
+    if summary.get("lock_state") in ("locked", "unencrypted"):
+        remember_unlock_scope(node_cfg, None)
     try:
         _u, _p, auth_src = resolve_rpc_auth(node_cfg, timeout=timeout)
         summary["auth_source"] = auth_src

@@ -163,6 +163,61 @@ class SettingsDialog(Gtk.Window):
         th_grid.attach(self.e_acc, 1, 2, 1, 1)
         nb.append_page(th_grid, Gtk.Label(label="Theme"))
 
+        # ---- Tab 4: Wallet Safety Alerts & Notifications ----
+        al_grid = Gtk.Grid(column_spacing=16, row_spacing=8)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(al_grid, f"set_margin_{m}")(14)
+
+        self.chk_al_desktop = Gtk.CheckButton(
+            label="Send native desktop notifications for triggered alerts"
+        )
+        self.chk_al_desktop.set_active(bool(self._cfg.get("alerts_desktop_notifications", True)))
+        al_grid.attach(self.chk_al_desktop, 0, 0, 2, 1)
+
+        self.chk_al_unlocked = Gtk.CheckButton(
+            label="Critical alert when wallet is left fully Unlocked (not Staking Only)"
+        )
+        self.chk_al_unlocked.set_active(bool(self._cfg.get("alert_fully_unlocked", True)))
+        al_grid.attach(self.chk_al_unlocked, 0, 1, 2, 1)
+
+        self.chk_al_beacon = Gtk.CheckButton(
+            label="Warn when research beacon expires in < 14 days"
+        )
+        self.chk_al_beacon.set_active(bool(self._cfg.get("alert_beacon_expiring", True)))
+        al_grid.attach(self.chk_al_beacon, 0, 2, 2, 1)
+
+        self.chk_al_stake = Gtk.CheckButton(
+            label="Notify when a new stake is earned"
+        )
+        self.chk_al_stake.set_active(bool(self._cfg.get("alert_new_stake", True)))
+        al_grid.attach(self.chk_al_stake, 0, 3, 2, 1)
+
+        self.chk_al_peers = Gtk.CheckButton(
+            label="Warn when node has 0 connected P2P peers"
+        )
+        self.chk_al_peers.set_active(bool(self._cfg.get("alert_zero_peers", True)))
+        al_grid.attach(self.chk_al_peers, 0, 4, 2, 1)
+
+        self.chk_al_offline = Gtk.CheckButton(
+            label="Alert when node transitions offline"
+        )
+        self.chk_al_offline.set_active(bool(self._cfg.get("alert_node_offline", True)))
+        al_grid.attach(self.chk_al_offline, 0, 5, 2, 1)
+
+        self.chk_al_stall = Gtk.CheckButton(
+            label="Warn when block sync appears stalled"
+        )
+        self.chk_al_stall.set_active(bool(self._cfg.get("alert_sync_stalled", True)))
+        al_grid.attach(self.chk_al_stall, 0, 6, 2, 1)
+
+        self.sp_al_pend = Gtk.SpinButton.new_with_range(0, 1000000, 50)
+        self.sp_al_pend.set_digits(0)
+        self.sp_al_pend.set_value(float(self._cfg.get("alert_pending_threshold", 500.0)))
+        al_grid.attach(Gtk.Label(label="Pending Research Alert Threshold (GRC, 0 = off):", xalign=0), 0, 7, 1, 1)
+        al_grid.attach(self.sp_al_pend, 1, 7, 1, 1)
+
+        nb.append_page(al_grid, Gtk.Label(label="Alerts"))
+
         # Footer: error label + Cancel / Save
         self.lbl_err = Gtk.Label(label="", xalign=0, wrap=True, visible=False)
         self.lbl_err.add_css_class("status-err")
@@ -338,6 +393,14 @@ class SettingsDialog(Gtk.Window):
         self._cfg["remember_window_size"] = bool(self.chk_rem_win.get_active())
         self._cfg["check_daemon_updates"] = bool(self.chk_daemon_upd.get_active())
         self._cfg["minimize_to_tray"] = bool(self.chk_min_tray.get_active())
+        self._cfg["alerts_desktop_notifications"] = bool(self.chk_al_desktop.get_active())
+        self._cfg["alert_fully_unlocked"] = bool(self.chk_al_unlocked.get_active())
+        self._cfg["alert_beacon_expiring"] = bool(self.chk_al_beacon.get_active())
+        self._cfg["alert_new_stake"] = bool(self.chk_al_stake.get_active())
+        self._cfg["alert_zero_peers"] = bool(self.chk_al_peers.get_active())
+        self._cfg["alert_node_offline"] = bool(self.chk_al_offline.get_active())
+        self._cfg["alert_sync_stalled"] = bool(self.chk_al_stall.get_active())
+        self._cfg["alert_pending_threshold"] = float(self.sp_al_pend.get_value())
 
         sel_preset = self._preset_names[self.dd_preset.get_selected()]
         self._cfg["theme"] = {

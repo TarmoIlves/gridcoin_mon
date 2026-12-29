@@ -120,9 +120,12 @@ def prompt_settings(cfg):
             f"  [b] Recent blocks    : {cfg.get('block_count', 25)}\n"
             f"  [l] debug.log lines  : {cfg.get('log_lines', 8)} (0 = hide)\n"
             f"  [t] Theme preset     : {cfg.get('theme', {}).get('preset', 'Xed Cobalt')}\n"
+            f"  [w] Safety alerts    : Unlocked={'ON' if cfg.get('alert_fully_unlocked', True) else 'OFF'} | "
+            f"Beacon<14d={'ON' if cfg.get('alert_beacon_expiring', True) else 'OFF'} | "
+            f"Pending>={float(cfg.get('alert_pending_threshold', 500.0)):,.0f} GRC\n"
         )
         print(
-            f"{GRAY}Commands: [a] Add node  [e <n>] Edit node  [d <n>] Delete node  [i/b/l/t] Edit setting  [Enter] Save & Back{RESET}"
+            f"{GRAY}Commands: [a] Add node  [e <n>] Edit node  [d <n>] Delete node  [i/b/l/t/w] Settings  [Enter] Save & Back{RESET}"
         )
         try:
             cmd = input("> ").strip()
@@ -192,9 +195,55 @@ def prompt_settings(cfg):
             nxt = names[(names.index(cur) + 1) % len(names)] if cur in names else names[0]
             cfg["theme"] = {"preset": nxt, **PRESET_THEMES[nxt]}
             changed = True
+        elif low == "w":
+            if _prompt_alert_settings(cfg):
+                changed = True
 
     if changed:
         config_manager.save_config(cfg)
+    return changed
+
+
+def _prompt_alert_settings(cfg):
+    """Interactive TUI submenu to toggle Wallet Safety Alerts & pending threshold."""
+    changed = False
+    toggles = [
+        ("1", "alert_fully_unlocked", "Critical alert when wallet is left fully Unlocked"),
+        ("2", "alert_beacon_expiring", "Warn when beacon expires in < 14 days"),
+        ("3", "alert_new_stake", "Notify when a new stake is earned"),
+        ("4", "alert_zero_peers", "Warn when 0 P2P peers connected"),
+        ("5", "alert_node_offline", "Alert when node goes offline"),
+        ("6", "alert_sync_stalled", "Warn when block sync stalls"),
+    ]
+    while True:
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}WALLET SAFETY ALERTS SETTINGS{RESET}\n")
+        for key, ckey, desc in toggles:
+            val = bool(cfg.get(ckey, True))
+            st = f"{BRIGHT_GREEN}ON {RESET}" if val else f"{GRAY}OFF{RESET}"
+            print(f"  [{key}] {st}  {desc}")
+        th = float(cfg.get("alert_pending_threshold", 500.0))
+        print(f"  [p] Pending Research threshold: {BRIGHT_YELLOW}{th:,.0f} GRC{RESET} (0 = disabled)")
+        try:
+            cmd = input("\nToggle [1-6], [p] Threshold, or [Enter] Back: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not cmd:
+            break
+        matched = False
+        for key, ckey, _ in toggles:
+            if cmd == key:
+                cfg[ckey] = not bool(cfg.get(ckey, True))
+                changed = True
+                matched = True
+                break
+        if not matched and cmd == "p":
+            try:
+                nv = float(input(f"Pending reward threshold in GRC (0=off) [{th:.0f}]: ").strip())
+                cfg["alert_pending_threshold"] = max(0.0, nv)
+                changed = True
+            except (ValueError, EOFError, KeyboardInterrupt):
+                pass
     return changed
 
 

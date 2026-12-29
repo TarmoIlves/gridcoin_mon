@@ -8,7 +8,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk
 
-from core import address_book, config_manager, daemon_update, gridcoin_rpc, ssh_remote, ssh_tunnel
+from core import address_book, alerts, config_manager, daemon_update, gridcoin_rpc, ssh_remote, ssh_tunnel
 from core.version import APP_VERSION, open_url
 from gui.gtk_dialogs import AboutDialog, DetailInspectorDialog, HelpDialog, SshSecretDialog
 from gui.gtk_log import DebugLogPanel
@@ -16,7 +16,7 @@ from gui.gtk_research_polls import PollVoteDialog, PollsPanel, ResearchPanel
 from gui.gtk_settings import SettingsDialog
 from gui.gtk_tabs import BlocksPanel, PeersPanel, TransactionsPanel
 from gui.gtk_theme import PRESET_THEMES, build_css, load_css_provider, resolve_theme
-from gui.gtk_tray import ICON_SVG_PATH, ICONS_DIR, TrayManager, compute_tray_status
+from gui.gtk_tray import ICON_SVG_PATH, ICONS_DIR, TrayManager, compute_tray_status, send_desktop_notification
 from gui.gtk_wallet import WalletSummaryPanel
 
 
@@ -56,6 +56,10 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         self._daemon_update_url = daemon_update.GRIDCOIN_RELEASES_URL
         self._daemon_update_ver = ""
         self._tray = None
+        self._alert_tracker = alerts.AlertTracker()
+        self._dismissed_alert_ids = set()
+        self._current_alert_action = ""
+        self._current_alert_id = ""
 
         settings = Gtk.Settings.get_default()
         if settings is not None:
@@ -201,7 +205,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         add_item(col_right, "⚙ Settings (Ctrl+,)", self._open_settings, "Configure nodes, SSH tunnels, debug.log & theme")
         add_item(col_right, "🎨 Cycle Color Theme (t)", lambda *_: self._cycle_theme())
         add_item(col_right, "? Help & Shortcuts (F1)", self._open_help)
-        add_item(col_right, "⚡ About Gridcoin Monitor", self._open_about)
+        add_item(col_right, "⬢ About Gridcoin Monitor", self._open_about)
 
         btn_menu = Gtk.MenuButton(label="☰", popover=self._menu_popover)
         btn_menu.set_tooltip_text("Menu, Tools, Settings & Help")
@@ -241,6 +245,22 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         for widget in (self.lbl_daemon_update, btn_du_info, btn_du_open, self.btn_du_dismiss):
             self.daemon_update_banner.append(widget)
         main_box.append(self.daemon_update_banner)
+
+        # Wallet Safety & Operational Alert Banner
+        self.safety_alert_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, visible=False)
+        self.safety_alert_banner.add_css_class("alert-banner-warn")
+        self.lbl_safety_alert = Gtk.Label(label="", xalign=0, hexpand=True, wrap=True)
+        self.btn_alert_action = Gtk.Button(label="Action", visible=False)
+        self.btn_alert_action.add_css_class("suggested-action")
+        self.btn_alert_action.add_css_class("mini-btn")
+        self.btn_alert_action.connect("clicked", self._on_safety_alert_action)
+        self.btn_alert_dismiss = Gtk.Button(label="✕")
+        self.btn_alert_dismiss.add_css_class("mini-btn")
+        self.btn_alert_dismiss.set_tooltip_text("Dismiss non-critical alert for this session")
+        self.btn_alert_dismiss.connect("clicked", self._on_dismiss_safety_alert)
+        for widget in (self.lbl_safety_alert, self.btn_alert_action, self.btn_alert_dismiss):
+            self.safety_alert_banner.append(widget)
+        main_box.append(self.safety_alert_banner)
 
         # Top: Wallet & Node Overview
         self.wallet_panel = WalletSummaryPanel(
@@ -929,6 +949,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             self.lbl_stats.set_text(f"{node_snap.get('name', 'Node')} • Offline")
             self.wallet_panel.show_offline(node_snap, shown_err, auth_required=auth_required)
             self._update_tray(online=False, node_cfg=node_snap, summary=None)
+            self._evaluate_alerts(node_snap, online=False, summary=None, txs=None)
             self.log_panel.update(
                 (snap or {}).get("log_entries", []),
                 node_name=node_snap.get("name"),
@@ -963,6 +984,12 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             else:
                 self.daemon_update_banner.set_visible(False)
             self._update_tray(online=True, node_cfg=node_snap, summary=s)
+            self._evaluate_alerts(
+                node_snap,
+                online=True,
+                summary=s,
+                txs=snap.get("all_transactions") or snap.get("transactions"),
+            )
             if active_tab == "blocks":
                 self.blocks_panel.update(snap.get("blocks", []), is_testnet=is_test)
             elif active_tab == "transactions":
@@ -1016,20 +1043,96 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             self.present()
         return False
 
+    def _evaluate_alerts(self, node_cfg, online, summary=None, txs=None):
+        upd_status = None
+        if online and summary and self._daemon_release_info:
+            try:
+                upd_status = daemon_update.compare_daemon_to_release(summary, self._daemon_release_info)
+            except Exception:
+                upd_status = None
+
+        active, notifs = self._alert_tracker.evaluate(
+            node_cfg,
+            self.cfg,
+            online=online,
+            summary=summary,
+            txs=txs,
+            daemon_update_info=upd_status,
+        )
+        # Send newly triggered desktop notifications
+        app = self.get_application()
+        for n in notifs:
+            send_desktop_notification(app, n["title"], n["body"], notif_id=f"gridcoin-{n['id']}")
+
+        # Filter out alerts already covered by daemon_update_banner or dismissed (never hide fully_unlocked)
+        visible_alerts = [
+            a for a in active
+            if a["id"] != "mandatory_upgrade"
+            and (a["id"] == "fully_unlocked" or a["id"] not in self._dismissed_alert_ids)
+        ]
+        banner = alerts.format_alert_banner(visible_alerts)
+        if not banner:
+            self.safety_alert_banner.set_visible(False)
+            self._current_alert_id = ""
+            self._current_alert_action = ""
+            return
+
+        self._current_alert_id = banner["id"]
+        self._current_alert_action = banner["action"]
+        for cls in ("alert-banner-critical", "alert-banner-warn", "alert-banner-info"):
+            self.safety_alert_banner.remove_css_class(cls)
+        sev_cls = {
+            "critical": "alert-banner-critical",
+            "warn": "alert-banner-warn",
+        }.get(banner["severity"], "alert-banner-info")
+        self.safety_alert_banner.add_css_class(sev_cls)
+        self.lbl_safety_alert.set_text(banner["text"])
+
+        act_labels = {
+            "lock_wallet": "🔒 Lock Now",
+            "beacon": "📡 Beacon Status",
+            "daemon_info": "ℹ Daemon Info",
+        }
+        if banner["action"] in act_labels:
+            self.btn_alert_action.set_label(act_labels[banner["action"]])
+            self.btn_alert_action.set_visible(True)
+        else:
+            self.btn_alert_action.set_visible(False)
+        # Never allow dismissing the critical "fully_unlocked" wallet safety warning
+        self.btn_alert_dismiss.set_visible(banner["id"] != "fully_unlocked")
+        self.safety_alert_banner.set_visible(True)
+
+    def _on_safety_alert_action(self, *_):
+        act = self._current_alert_action
+        if act == "lock_wallet":
+            self._lock_wallet_async()
+        elif act == "beacon":
+            self._open_beacon()
+        elif act == "daemon_info":
+            self._open_daemon_info()
+
+    def _on_dismiss_safety_alert(self, *_):
+        if self._current_alert_id and self._current_alert_id != "fully_unlocked":
+            self._dismissed_alert_ids.add(self._current_alert_id)
+        self.safety_alert_banner.set_visible(False)
+
+    def _lock_wallet_async(self):
+        node, _ = self._active_node()
+
+        def _lock_worker():
+            from core import wallet_actions
+            ok, msg = wallet_actions.lock_wallet(node)
+            GLib.idle_add(self._show_toast, msg if ok else f"Lock failed: {msg}")
+            GLib.idle_add(self._poll_async, True)
+
+        threading.Thread(target=_lock_worker, name="gridcoin-lock-now", daemon=True).start()
+
     def _tray_wallet_lock_toggle(self):
         if self._closing:
             return False
         s = self._last_summary or {}
-        if s.get("encrypted") and int(s.get("unlocked_until") or 0) > 0:
-            node, _ = self._active_node()
-
-            def _lock_worker():
-                from core import wallet_actions
-                ok, msg = wallet_actions.lock_wallet(node)
-                GLib.idle_add(self._show_toast, msg if ok else f"Lock failed: {msg}")
-                GLib.idle_add(self._poll_async, True)
-
-            threading.Thread(target=_lock_worker, name="gridcoin-tray-lock", daemon=True).start()
+        if s.get("lock_state") in ("unlocked", "staking"):
+            self._lock_wallet_async()
         else:
             self.set_visible(True)
             self.present()
@@ -1056,15 +1159,11 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         upd_status = None
         if online and summary and self._daemon_release_info:
             try:
-                upd_status = daemon_update.evaluate_daemon_update(
-                    summary.get("subversion") or "",
-                    self._daemon_release_info,
-                    is_testnet=bool(summary.get("is_testnet")) or (node_cfg or {}).get("network") == "testnet",
-                )
+                upd_status = daemon_update.compare_daemon_to_release(summary, self._daemon_release_info)
             except Exception:
                 upd_status = None
         st_dot = compute_tray_status(online, summary=summary, daemon_update_info=upd_status)
-        unlocked = bool(summary and summary.get("encrypted") and int(summary.get("unlocked_until") or 0) > 0)
+        unlocked = bool(summary and summary.get("lock_state") in ("unlocked", "staking"))
         if not online or not summary:
             tip = f"{name} — Offline"
         else:

@@ -44,6 +44,7 @@ def unlock_wallet(node_cfg, passphrase, timeout_sec=MAX_UNLOCK_SECONDS, staking_
             [passphrase, secs, bool(staking_only)],
             timeout=timeout,
         )
+        gridcoin_rpc.remember_unlock_scope(node_cfg, "staking_only" if staking_only else "full")
         mode_lbl = "Staking Only" if staking_only else "Full (Unlocked)"
         dur_lbl = "indefinitely" if secs >= MAX_UNLOCK_SECONDS else f"for {gridcoin_rpc.fmt_duration(secs)}"
         return True, f"Wallet unlocked ({mode_lbl}) {dur_lbl}."
@@ -55,6 +56,7 @@ def lock_wallet(node_cfg, timeout=8.0):
     """Immediately lock an encrypted Gridcoin wallet."""
     try:
         gridcoin_rpc.rpc_call(node_cfg, "walletlock", [], timeout=timeout)
+        gridcoin_rpc.remember_unlock_scope(node_cfg, None)
         return True, "Wallet locked."
     except Exception as exc:
         return False, _safe_err(exc)

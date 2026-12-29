@@ -11,7 +11,7 @@ from cli.terminal_box import (
     visible_len,
 )
 from cli.terminal_theme import BOLD, CYAN, GRAY, GREEN, RED, RESET, WHITE, YELLOW, get_ansi_palette
-from core import address_book, earnings, gridcoin_rpc, ssh_remote
+from core import address_book, alerts, earnings, gridcoin_rpc, ssh_remote
 from core.version import APP_VERSION
 
 TABS = [
@@ -511,6 +511,7 @@ def build_dashboard(
     log_query="",
     polls_show_finished=False,
     daemon_update_info=None,
+    safety_alerts=None,
     status_toast="",
     term_width=100,
     term_height=32,
@@ -559,6 +560,18 @@ def build_dashboard(
         u_pfx = "! " if is_mand else "^ "
         u_line = f"{u_col}{truncate_ansi(u_pfx + (daemon_update_info.get('summary_line') or '') + '  (press i)', inner)}{RESET}"
         lines.append(box_row(u_line, w, bc, bg))
+
+    # Optional Wallet Safety & Operational Alert line
+    vis_alerts = [a for a in (safety_alerts or []) if a.get("id") != "mandatory_upgrade"]
+    al_banner = alerts.format_alert_banner(vis_alerts)
+    if al_banner:
+        a_col = (
+            f"{BOLD}{pal['err']}" if al_banner["severity"] == "critical"
+            else (f"{BOLD}{pal['warn']}" if al_banner["severity"] == "warn" else f"{BOLD}{pal['accent']}")
+        )
+        hint_sfx = "  [U:Lock]" if al_banner.get("action") == "lock_wallet" else ""
+        a_txt = al_banner["text"].replace("⚠", "!").replace("ℹ", "i") + hint_sfx
+        lines.append(box_row(f"{a_col}{truncate_ansi(a_txt, inner)}{RESET}", w, bc, bg))
 
     lines.append(box_sep(w, bc, bg))
 

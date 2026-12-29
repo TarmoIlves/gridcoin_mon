@@ -37,7 +37,7 @@ from cli.terminal_dialogs import (
     show_sidestakes,
 )
 from cli.terminal_views import TABS, build_dashboard
-from core import config_manager, daemon_update, gridcoin_rpc, ssh_remote, ssh_tunnel
+from core import alerts, config_manager, daemon_update, gridcoin_rpc, ssh_remote, ssh_tunnel
 from core.themes import PRESET_THEMES
 
 
@@ -91,6 +91,9 @@ def main():
         "rel_checking": False,
     }
     prompted_ssh = set()
+    alert_tracker = alerts.AlertTracker()
+    last_alert_seq = -1
+    active_alerts = []
 
     def trigger_daemon_release_check():
         if not cfg.get("check_daemon_updates", True):
@@ -180,6 +183,7 @@ def main():
                 last_poll = state["last_poll"]
                 polling = state["polling"]
                 rel_info = state["release_info"]
+                cur_seq = state["poll_seq"]
 
             if not polling and (now - last_poll) >= interval:
                 trigger_poll()
@@ -189,6 +193,22 @@ def main():
             daemon_upd = None
             if snap and snap.get("online") and rel_info and cfg.get("check_daemon_updates", True):
                 daemon_upd = daemon_update.compare_daemon_to_release(snap.get("summary", {}), rel_info)
+
+            if not polling and cur_seq > 0 and cur_seq != last_alert_seq:
+                last_alert_seq = cur_seq
+                node_cur, _ = active_node()
+                is_on = bool(snap and snap.get("online", True) and not err)
+                active_alerts, new_notifs = alert_tracker.evaluate(
+                    node_cur,
+                    cfg,
+                    online=is_on,
+                    summary=(snap or {}).get("summary") if is_on else None,
+                    txs=((snap or {}).get("all_transactions") or (snap or {}).get("transactions")) if is_on else None,
+                    daemon_update_info=daemon_upd,
+                )
+                for n in new_notifs:
+                    if n.get("id") == "new_stake":
+                        toast, toast_until = n.get("body", "New stake earned!")[:40], time.monotonic() + 5.0
 
             if auth_req:
                 node, _ = active_node()
@@ -223,6 +243,7 @@ def main():
                 log_query=log_query,
                 polls_show_finished=polls_show_finished,
                 daemon_update_info=daemon_upd,
+                safety_alerts=active_alerts,
                 status_toast=toast,
                 term_width=tw,
                 term_height=th,
