@@ -541,7 +541,7 @@ def build_dashboard(
         sub_txt = f"  {GRAY}({subver}){RESET}"
     else:
         sub_txt = ""
-    left_hdr = f"{BOLD}{pal['accent']}GRIDCOIN MONITOR{RESET} {GRAY}v{APP_VERSION}{RESET}{test_tag}{sub_txt}"
+    left_hdr = f"{BOLD}{pal['accent']}⬢ GRIDCOIN MONITOR{RESET} {GRAY}v{APP_VERSION}{RESET}{test_tag}{sub_txt}"
     if status_toast:
         left_hdr += f"  {BOLD}{pal['ok']}[{status_toast}]{RESET}"
     node_badge = f"{BOLD}{WHITE}{node.get('name', 'Node')}{RESET} {GRAY}[{n_idx + 1}/{len(nodes)}]{RESET}"

@@ -186,15 +186,28 @@ class AboutDialog(Gtk.Window):
             getattr(box, f"set_margin_{m}")(20)
         self.set_child(box)
 
-        lt = Gtk.Label(label=f"⚡ {APP_NAME}  v{APP_VERSION}", xalign=0)
+        hdr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        try:
+            import os as _os
+            from gui.gtk_tray import ICON_SVG_PATH
+            if _os.path.isfile(ICON_SVG_PATH):
+                img = Gtk.Image.new_from_file(ICON_SVG_PATH)
+            else:
+                img = Gtk.Image.new_from_icon_name("gridcoin-mon")
+            img.set_pixel_size(34)
+            hdr_row.append(img)
+        except Exception:
+            pass
+        lt = Gtk.Label(label=f"{APP_NAME}  v{APP_VERSION}", xalign=0)
         lt.add_css_class("metric-big")
+        hdr_row.append(lt)
         ld = Gtk.Label(label=APP_DESCRIPTION, xalign=0, wrap=True)
         lr = Gtk.Label(label=info["runtime_summary"], xalign=0, wrap=True)
         lr.add_css_class("muted")
         la = Gtk.Label(label=f"Author: {APP_AUTHOR}  •  {APP_LICENSE}", xalign=0)
         la.add_css_class("muted")
 
-        for w_item in (lt, ld, lr, la):
+        for w_item in (hdr_row, ld, lr, la):
             box.append(w_item)
 
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)

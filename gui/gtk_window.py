@@ -1,5 +1,6 @@
 """Main GTK 4 window for Gridcoin Monitor."""
 
+import os
 import threading
 import gi
 
@@ -15,6 +16,7 @@ from gui.gtk_research_polls import PollVoteDialog, PollsPanel, ResearchPanel
 from gui.gtk_settings import SettingsDialog
 from gui.gtk_tabs import BlocksPanel, PeersPanel, TransactionsPanel
 from gui.gtk_theme import PRESET_THEMES, build_css, load_css_provider, resolve_theme
+from gui.gtk_tray import ICON_SVG_PATH, ICONS_DIR, TrayManager, compute_tray_status
 from gui.gtk_wallet import WalletSummaryPanel
 
 
@@ -44,6 +46,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         self._toast_id = None
         self._modal_scrim_depth = 0
         self._closing = False
+        self._force_quit = False
         self._prompted_ssh = set()
         self._last_summary = {}
         self._last_all_txs = []
@@ -52,6 +55,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         self._checking_daemon_update = False
         self._daemon_update_url = daemon_update.GRIDCOIN_RELEASES_URL
         self._daemon_update_ver = ""
+        self._tray = None
 
         settings = Gtk.Settings.get_default()
         if settings is not None:
@@ -63,6 +67,17 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             Gtk.StyleContext.add_provider_for_display(
                 display, self.css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
             )
+            try:
+                icon_theme = Gtk.IconTheme.get_for_display(display)
+                if icon_theme is not None and os.path.isdir(ICONS_DIR):
+                    icon_theme.add_search_path(ICONS_DIR)
+            except Exception:
+                pass
+        try:
+            Gtk.Window.set_default_icon_name("gridcoin-mon")
+            self.set_icon_name("gridcoin-mon")
+        except Exception:
+            pass
         self._apply_theme()
 
         key_ctrl = Gtk.EventControllerKey()
@@ -76,7 +91,13 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
 
         left_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        lbl_title = Gtk.Label(label="⚡ GRIDCOIN MONITOR")
+        if os.path.isfile(ICON_SVG_PATH):
+            hdr_icon = Gtk.Image.new_from_file(ICON_SVG_PATH)
+        else:
+            hdr_icon = Gtk.Image.new_from_icon_name("gridcoin-mon")
+        hdr_icon.set_pixel_size(18)
+        title_box.append(hdr_icon)
+        lbl_title = Gtk.Label(label="GRIDCOIN MONITOR")
         lbl_title.add_css_class("accent")
         lbl_ver = Gtk.Label(label=f"v{APP_VERSION}")
         lbl_ver.add_css_class("muted")
@@ -275,6 +296,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         self._apply_log_height()
 
         self.stack.connect("notify::visible-child-name", lambda *_: self._poll_async(force=True))
+        self._init_tray()
         self._poll_async()
         self._restart_timer()
 
@@ -906,6 +928,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             self.daemon_update_banner.set_visible(False)
             self.lbl_stats.set_text(f"{node_snap.get('name', 'Node')} • Offline")
             self.wallet_panel.show_offline(node_snap, shown_err, auth_required=auth_required)
+            self._update_tray(online=False, node_cfg=node_snap, summary=None)
             self.log_panel.update(
                 (snap or {}).get("log_entries", []),
                 node_name=node_snap.get("name"),
@@ -939,6 +962,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
                     self._refresh_daemon_update_banner()
             else:
                 self.daemon_update_banner.set_visible(False)
+            self._update_tray(online=True, node_cfg=node_snap, summary=s)
             if active_tab == "blocks":
                 self.blocks_panel.update(snap.get("blocks", []), is_testnet=is_test)
             elif active_tab == "transactions":
@@ -970,9 +994,101 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             self._poll_async()
         return False
 
+    def _init_tray(self):
+        try:
+            self._tray = TrayManager(
+                on_toggle_window=self._tray_toggle_window,
+                on_wallet_lock_toggle=self._tray_wallet_lock_toggle,
+                on_open_charts=self._tray_open_charts,
+                on_quit=self._tray_quit,
+            )
+            self._tray.start()
+        except Exception:
+            self._tray = None
+
+    def _tray_toggle_window(self):
+        if self._closing:
+            return False
+        if self.get_visible():
+            self.set_visible(False)
+        else:
+            self.set_visible(True)
+            self.present()
+        return False
+
+    def _tray_wallet_lock_toggle(self):
+        if self._closing:
+            return False
+        s = self._last_summary or {}
+        if s.get("encrypted") and int(s.get("unlocked_until") or 0) > 0:
+            node, _ = self._active_node()
+
+            def _lock_worker():
+                from core import wallet_actions
+                ok, msg = wallet_actions.lock_wallet(node)
+                GLib.idle_add(self._show_toast, msg if ok else f"Lock failed: {msg}")
+                GLib.idle_add(self._poll_async, True)
+
+            threading.Thread(target=_lock_worker, name="gridcoin-tray-lock", daemon=True).start()
+        else:
+            self.set_visible(True)
+            self.present()
+            self._open_wallet_unlock()
+        return False
+
+    def _tray_open_charts(self):
+        if self._closing:
+            return False
+        self.set_visible(True)
+        self.present()
+        self._open_statistics()
+        return False
+
+    def _tray_quit(self):
+        self._force_quit = True
+        self.close()
+        return False
+
+    def _update_tray(self, online, node_cfg, summary=None):
+        if self._tray is None:
+            return
+        name = (node_cfg or {}).get("name") or (node_cfg or {}).get("host") or "Node"
+        upd_status = None
+        if online and summary and self._daemon_release_info:
+            try:
+                upd_status = daemon_update.evaluate_daemon_update(
+                    summary.get("subversion") or "",
+                    self._daemon_release_info,
+                    is_testnet=bool(summary.get("is_testnet")) or (node_cfg or {}).get("network") == "testnet",
+                )
+            except Exception:
+                upd_status = None
+        st_dot = compute_tray_status(online, summary=summary, daemon_update_info=upd_status)
+        unlocked = bool(summary and summary.get("encrypted") and int(summary.get("unlocked_until") or 0) > 0)
+        if not online or not summary:
+            tip = f"{name} — Offline"
+        else:
+            unit = "tGRC" if summary.get("is_testnet") else "GRC"
+            mode = "Staking" if summary.get("staking") else ("Syncing" if summary.get("syncing") else "Idle")
+            if upd_status and upd_status.get("status") == "mandatory_update":
+                mode = "MANDATORY UPDATE"
+            tip = (
+                f"{name} ({mode}) • Blk {int(summary.get('blocks') or 0):,} • "
+                f"{gridcoin_rpc.fmt_grc(summary.get('total', 0.0), 1)} {unit}"
+            )
+        self._tray.update_state(tip, status=st_dot, wallet_unlocked=unlocked)
+
     def _on_close_request(self, *_):
         if self._closing:
             return False
+        if (
+            not self._force_quit
+            and self.cfg.get("minimize_to_tray", False)
+            and self._tray is not None
+            and self._tray.is_active
+        ):
+            self.set_visible(False)
+            return True
         self._closing = True
         if self._timer_id is not None:
             try:
@@ -980,6 +1096,12 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             except Exception:
                 pass
             self._timer_id = None
+        if self._tray is not None:
+            try:
+                self._tray.stop()
+            except Exception:
+                pass
+            self._tray = None
         if self.cfg.get("remember_window_size", False):
             try:
                 self.cfg["window_maximized"] = bool(self.is_maximized())

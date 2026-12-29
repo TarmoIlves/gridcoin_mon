@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="hexBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2e1360"/>
+      <stop offset="55%" stop-color="#1b0a3b"/>
+      <stop offset="100%" stop-color="#110626"/>
+    </linearGradient>
+    <linearGradient id="hexStroke" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#c084fc"/>
+      <stop offset="100%" stop-color="#9333ea"/>
+    </linearGradient>
+    <linearGradient id="goldBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <path d="M 32 4.5 Q 35 4.5 37.6 6.0 L 54.4 15.7 Q 57 17.2 57 20.2 L 57 43.8 Q 57 46.8 54.4 48.3 L 37.6 58.0 Q 35 59.5 32 59.5 Q 29 59.5 26.4 58.0 L 9.6 48.3 Q 7 46.8 7 43.8 L 7 20.2 Q 7 17.2 9.6 15.7 L 26.4 6.0 Q 29 4.5 32 4.5 Z"
+        fill="url(#hexBg)" stroke="url(#hexStroke)" stroke-width="2.6" stroke-linejoin="round"/>
+  <path d="M 32 10.5 L 51 21.5 L 51 42.5 L 32 53.5 L 13 42.5 L 13 21.5 Z"
+        fill="none" stroke="#a855f7" stroke-opacity="0.24" stroke-width="1.2"/>
+  <path d="M 43.2 22.8 A 14.5 14.5 0 1 0 44.5 37.0 L 44.5 32.0 L 32.2 32.0"
+        fill="none" stroke="#f8fafc" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="32.2" y1="32.0" x2="44.8" y2="32.0" stroke="url(#goldBar)" stroke-width="4.4" stroke-linecap="round"/>
+  <circle cx="32.0" cy="32.0" r="2.7" fill="#fde047"/>
+  <!-- Red status dot: Offline or MANDATORY daemon upgrade -->
+  <circle cx="51" cy="51" r="10.5" fill="#110626"/>
+  <circle cx="51" cy="51" r="8.0" fill="#ef4444" stroke="#fecaca" stroke-width="1.5"/>
+</svg>

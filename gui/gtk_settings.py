@@ -119,6 +119,12 @@ class SettingsDialog(Gtk.Window):
         )
         self.chk_daemon_upd.set_active(bool(self._cfg.get("check_daemon_updates", True)))
         disp_grid.attach(self.chk_daemon_upd, 0, 9, 2, 1)
+
+        self.chk_min_tray = Gtk.CheckButton(
+            label="Minimize to system tray when closing window"
+        )
+        self.chk_min_tray.set_active(bool(self._cfg.get("minimize_to_tray", False)))
+        disp_grid.attach(self.chk_min_tray, 0, 10, 2, 1)
         nb.append_page(disp_grid, Gtk.Label(label="Display & Log"))
 
         # ---- Tab 3: Theme ----
@@ -331,6 +337,7 @@ class SettingsDialog(Gtk.Window):
         self._cfg["log_font_size"] = int(self.sp_log_font.get_value())
         self._cfg["remember_window_size"] = bool(self.chk_rem_win.get_active())
         self._cfg["check_daemon_updates"] = bool(self.chk_daemon_upd.get_active())
+        self._cfg["minimize_to_tray"] = bool(self.chk_min_tray.get_active())
 
         sel_preset = self._preset_names[self.dd_preset.get_selected()]
         self._cfg["theme"] = {
