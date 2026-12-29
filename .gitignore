@@ -4,6 +4,7 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+packaging/windows/loaders.cache
 .venv/
 venv/
 config.json

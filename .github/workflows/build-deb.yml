@@ -1,0 +1,70 @@
+name: Build Debian/Ubuntu (.deb)
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Build .deb package
+        run: |
+          chmod +x packaging/debian/build_deb.sh
+          ./packaging/debian/build_deb.sh
+          dpkg-deb --info dist/gridcoin-mon_*_all.deb
+          dpkg-deb --contents dist/gridcoin-mon_*_all.deb
+
+      - name: Verify .deb install, smoke test, and clean uninstall
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./dist/gridcoin-mon_*_all.deb
+          test -x /usr/bin/gridcoin-mon
+          test -x /usr/bin/gridcoin-gtk
+          test -x /usr/bin/gridcoin-watch
+          test -x /usr/lib/gridcoin-mon/core/ssh_askpass.py
+          test -f /usr/share/applications/org.gridcoin.monitor.desktop
+          test -f /usr/share/icons/hicolor/scalable/apps/gridcoin-mon.svg
+          gridcoin-mon --version
+          gridcoin-gtk --smoke-test
+          python3 -c 'import sys; sys.path.insert(0, "/usr/lib/gridcoin-mon"); import gridcoin_watch; print("TUI import OK")'
+          sudo apt-get remove -y gridcoin-mon
+          test ! -e /usr/lib/gridcoin-mon
+          test ! -e /usr/bin/gridcoin-mon
+          test ! -e /usr/bin/gridcoin-gtk
+          test ! -e /usr/bin/gridcoin-watch
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: gridcoin_mon-debian-all
+          path: dist/gridcoin-mon_*_all.deb
+          retention-days: 14
+
+      - name: Attach .deb to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.release.tag_name }}"
+          gh release upload "$TAG" dist/gridcoin-mon_*_all.deb --clobber
+
+      - name: Notify shared APT repository (stable releases only)
+        if: github.event_name == 'release' && !github.event.release.prerelease && env.APT_DISPATCH_TOKEN != ''
+        env:
+          APT_DISPATCH_TOKEN: ${{ secrets.APT_REPO_DISPATCH_TOKEN }}
+        run: |
+          TAG="${{ github.event.release.tag_name }}"
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${APT_DISPATCH_TOKEN}" \
+            https://api.github.com/repos/TarmoIlves/apt-repo/dispatches \
+            -d "{\"event_type\":\"publish-deb\",\"client_payload\":{\"source_repo\":\"${{ github.repository }}\",\"tag\":\"${TAG}\"}}"
