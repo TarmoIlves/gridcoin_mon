@@ -1,0 +1,610 @@
+"""Offline synthetic `--demo` mode engine (100% Python stdlib, zero network/SSH/disk I/O).
+
+Produces realistic, leak-free Mainnet & Testnet Gridcoin node telemetry, blocks,
+transactions, peers, BOINC research projects, polls, superblocks, UTXOs, charts,
+Fleet overview, and clean debug.log entries for public screenshots & UI previews.
+"""
+
+import datetime
+import math
+import time
+
+_DEMO_ACTIVE = False
+_DEMO_START_TS = time.time()
+
+DEMO_CPID_MAIN = "deadbeef00112233445566778899aabb"
+DEMO_CPID_TEST = "cafebabe00112233445566778899ccdd"
+
+_DEMO_ORGS = (
+    "DemoNode~Linux",
+    "GridLab-EU~Ryzen",
+    "ScienceRig~EPYC",
+    "SolarCrunch~ARM",
+    "TestFleet~Debian",
+)
+_DEMO_CLIENTS = (
+    "5.5.3.0-dev",
+    "5.5.2.0-rc1",
+    "5.5.0.0-unk",
+    "5.5.3.1-dev",
+)
+
+
+def enable_demo_mode():
+    global _DEMO_ACTIVE, _DEMO_START_TS
+    _DEMO_ACTIVE = True
+    _DEMO_START_TS = time.time()
+
+
+def disable_demo_mode():
+    global _DEMO_ACTIVE
+    _DEMO_ACTIVE = False
+
+
+def is_demo_mode():
+    return bool(_DEMO_ACTIVE)
+
+
+def _is_test_node(node_cfg):
+    net = str((node_cfg or {}).get("network") or "mainnet").strip().lower()
+    port = int((node_cfg or {}).get("rpc_port") or 15715)
+    return net in ("test", "testnet") or port == 25715
+
+
+def _is_investor_node(node_cfg):
+    name = str((node_cfg or {}).get("name") or "").lower()
+    host = str((node_cfg or {}).get("host") or "").strip()
+    return (not _is_test_node(node_cfg)) and (host in ("127.0.0.1", "localhost") or "workstation" in name)
+
+
+def get_demo_config():
+    """Return a clean synthetic 3-node config (never touches user's real config.json)."""
+    return {
+        "nodes": [
+            {
+                "name": "Mainnet-Server",
+                "host": "198.51.100.10",
+                "rpc_port": 15715,
+                "network": "mainnet",
+                "ssh_user": "gridcoin",
+                "ssh_port": 22,
+                "ssh_jump": "",
+                "data_dir": "",
+                "rpc_user": "",
+                "rpc_password": "",
+            },
+            {
+                "name": "Workstation-Local",
+                "host": "127.0.0.1",
+                "rpc_port": 15715,
+                "network": "mainnet",
+                "ssh_user": "",
+                "ssh_port": 22,
+                "ssh_jump": "",
+                "data_dir": "",
+                "rpc_user": "",
+                "rpc_password": "",
+            },
+            {
+                "name": "Testnet-Lab",
+                "host": "198.51.100.10",
+                "rpc_port": 25715,
+                "network": "testnet",
+                "ssh_user": "gridcoin",
+                "ssh_port": 22,
+                "ssh_jump": "",
+                "data_dir": "",
+                "rpc_user": "",
+                "rpc_password": "",
+            },
+        ],
+        "refresh_interval": 10,
+        "rpc_timeout": 6.0,
+        "block_count": 25,
+        "tx_count": 40,
+        "log_lines": 8,
+        "log_buffer_lines": 150,
+        "ui_font_scale": 100,
+        "log_font_size": 12,
+        "remember_window_size": False,
+        "minimize_to_tray": False,
+        "window_width": 1440,
+        "window_height": 840,
+        "window_maximized": False,
+        "check_daemon_updates": False,
+        "dismissed_daemon_version": "",
+        "alerts_desktop_notifications": False,
+        "alert_fully_unlocked": True,
+        "alert_beacon_expiring": True,
+        "alert_new_stake": True,
+        "alert_pending_threshold": 500.0,
+        "alert_zero_peers": True,
+        "alert_node_offline": True,
+        "alert_sync_stalled": True,
+        "address_book": [
+            {"label": "Cold Storage Vault", "address": "S6DemoColdVault0000000000000000001", "network": "mainnet", "notes": "Hardware backup"},
+            {"label": "Science Pool Donation", "address": "S6DemoSciencePool00000000000000002", "network": "mainnet", "notes": "Monthly BOINC support"},
+            {"label": "Testnet Faucet Return", "address": "mvDemoTestnetReturn000000000000003", "network": "testnet", "notes": "Testnet faucet"},
+        ],
+        "theme": {
+            "preset": "Xed Cobalt",
+            "bg_hex": "#001b33",
+            "accent_hex": "#00d7ff",
+        },
+    }
+
+
+def _now_int():
+    return int(time.time())
+
+
+def _base_height(is_test):
+    return 1_482_900 if is_test else 3_642_500
+
+
+def _make_demo_block(height, is_test):
+    now = _now_int()
+    best = _base_height(is_test)
+    delta = max(0, best - int(height))
+    ts = now - delta * 90
+    is_sb = (int(height) % 960) == 0
+    bhash = f"{'99' if is_test else 'aa'}{int(height):062x}"
+    prev_h = f"{'99' if is_test else 'aa'}{max(0, int(height) - 1):062x}"
+    mag = round(140.0 + 18.0 * math.sin(height / 1400.0), 2) if not is_test else round(65.0 + 8.0 * math.cos(height / 1100.0), 2)
+    diff = round(1.85 + 0.35 * math.sin(height / 2400.0), 4) if not is_test else round(0.42 + 0.12 * math.sin(height / 1800.0), 4)
+    mag_unit = round(0.245 + 0.015 * math.cos(height / 3200.0), 5)
+    por = round(18.0 + (height % 27) * 1.45, 4) if (height % 3 != 0) else 0.0
+    pos = 10.0
+    cpid = (DEMO_CPID_TEST if is_test else DEMO_CPID_MAIN) if por > 0 else "INVESTOR"
+    org = _DEMO_ORGS[height % len(_DEMO_ORGS)] if is_test else ""
+    cver = _DEMO_CLIENTS[height % len(_DEMO_CLIENTS)] if is_test else "5.5.0.0-unk"
+    return {
+        "hash": bhash,
+        "previousblockhash": prev_h,
+        "confirmations": delta + 1,
+        "size": 1840 if not is_sb else 48200,
+        "height": int(height),
+        "version": 15,
+        "mint": round(pos + por, 4),
+        "time": ts,
+        "difficulty": diff,
+        "flags": "proof-of-stake proof-of-research" if por > 0 else "proof-of-stake",
+        "tx": [f"cc{int(height):062x}", f"dd{int(height):062x}"],
+        "IsSuperBlock": is_sb,
+        "claim": {
+            "version": 4,
+            "mining_id": cpid,
+            "organization": org,
+            "client_version": cver,
+            "block_subsidy": pos,
+            "research_subsidy": por,
+            "magnitude": mag if por > 0 else 0.0,
+            "magnitude_unit": mag_unit,
+            "quorum_hash": f"ee{int(height):062x}" if is_sb else "0" * 64,
+        },
+    }
+
+
+def _demo_transactions(node_cfg):
+    now = _now_int()
+    is_test = _is_test_node(node_cfg)
+    is_inv = _is_investor_node(node_cfg)
+    best = _base_height(is_test)
+    addr_own = "mvDemoTestWallet000000000000000001" if is_test else "S6DemoMainWallet000000000000000001"
+    txs = []
+    # Build 26 days of realistic confirmed stakes + 2 transfers (oldest first as listtransactions returns)
+    for idx in range(25, -1, -1):
+        age_sec = idx * 86400 + (idx % 5) * 3200 + 1800
+        ts = now - age_sec
+        blk_h = max(100, best - age_sec // 90)
+        bhash = f"{'99' if is_test else 'aa'}{blk_h:062x}"
+        confs = max(1, best - blk_h + 1)
+        pos = 10.0
+        por = 0.0 if is_inv else round(24.0 + 11.0 * math.sin(idx * 0.45) + (idx % 4) * 3.2, 4)
+        amt = round(pos + por, 4)
+        txs.append({
+            "account": "",
+            "address": addr_own,
+            "category": "generate",
+            "generated": True,
+            "amount": amt,
+            "confirmations": confs,
+            "blockhash": bhash,
+            "txid": f"11{blk_h:062x}",
+            "time": ts,
+            "timereceived": ts,
+            "label": "Staking + POR" if por > 0 else "PoS Stake",
+        })
+        if idx in (12, 4):
+            txs.append({
+                "account": "",
+                "address": "mvDemoTestnetReturn000000000000003" if is_test else "S6DemoSciencePool00000000000000002",
+                "category": "send",
+                "amount": -250.0 if not is_test else -500.0,
+                "fee": -0.0001,
+                "confirmations": confs,
+                "blockhash": bhash,
+                "txid": f"22{blk_h:062x}",
+                "time": ts + 1200,
+                "timereceived": ts + 1200,
+                "label": "",
+            })
+        if idx == 8:
+            txs.append({
+                "account": "",
+                "address": addr_own,
+                "category": "receive",
+                "amount": 1500.0,
+                "confirmations": confs,
+                "blockhash": bhash,
+                "txid": f"33{blk_h:062x}",
+                "time": ts + 2400,
+                "timereceived": ts + 2400,
+                "label": "Cold Storage Vault",
+            })
+    return txs
+
+
+def _demo_utxos(node_cfg):
+    is_test = _is_test_node(node_cfg)
+    addr = "mvDemoTestWallet000000000000000001" if is_test else "S6DemoMainWallet000000000000000001"
+    specs = [
+        (4.25, 2400), (8.70, 1800), (45.0, 3100), (82.5, 920),
+        (320.0, 1500), (640.0, 480), (890.0, 2200),
+        (2450.0, 4200), (3120.0, 3500), (4200.0, 310),
+        (4850.0, 5100), (7600.0, 6200), (11200.0, 8100), (12840.0, 9400),
+    ]
+    out = []
+    for i, (amt, conf) in enumerate(specs):
+        out.append({
+            "txid": f"ab{i:062x}",
+            "vout": i % 2,
+            "address": addr,
+            "amount": amt * (2.0 if is_test else 1.0),
+            "confirmations": conf,
+            "spendable": True,
+        })
+    return out
+
+
+def _demo_peers(is_test):
+    now = _now_int()
+    best = _base_height(is_test)
+    rows = []
+    for i in range(1, 11):
+        sub = f"/Halford:{_DEMO_CLIENTS[i % len(_DEMO_CLIENTS)]}/" if is_test else "/Halford:5.5.0.0/"
+        rows.append({
+            "id": i,
+            "addr": f"198.51.100.{20 + i}:{32748 if is_test else 32749}",
+            "inbound": (i % 3 == 0),
+            "subver": sub,
+            "version": 180331,
+            "pingtime": round(0.018 + (i % 5) * 0.024, 4),
+            "synced_blocks": best,
+            "startingheight": best - i * 12,
+            "bytessent": 12_400_000 + i * 3_100_000,
+            "bytesrecv": 48_900_000 + i * 5_400_000,
+            "conntime": now - (3600 * (i + 2)),
+            "banscore": 0,
+        })
+    return rows
+
+
+def _demo_superblocks(lookback, cpid, is_test):
+    now = _now_int()
+    best = _base_height(is_test)
+    n = max(2, min(int(lookback or 30), 120))
+    base_mag = 68.0 if is_test else 142.5
+    rows = []
+    for i in range(n):
+        ts = now - i * 86400
+        h = max(100, best - i * 960)
+        dstr = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        entry = {
+            "height": str(h),
+            "block": f"ee{h:062x}",
+            "date": dstr,
+            "wallet_version": "5.5.3.0-dev" if is_test else "5.5.0.0",
+            "total_cpids": 4120 if not is_test else 184,
+            "active_beacons": (1240 + int(18 * math.sin(i / 4.0))) if not is_test else (62 + i % 5),
+            "inactive_beacons": 120,
+            "total_magnitude": 115000.0,
+            "average_magnitude": 92.4,
+            "total_projects": 14,
+        }
+        if cpid:
+            # Gentle realistic upward trend over lookback window
+            mag_val = max(10.0, base_mag - i * 0.65 + 4.5 * math.sin(i * 0.4))
+            entry["magnitude"] = round(mag_val, 2)
+        rows.append(entry)
+    return rows
+
+
+def demo_rpc_call(node_cfg, method, params=None):
+    """Return synthetic JSON-RPC result for `(method, params)` without touching network."""
+    p = list(params or [])
+    m = str(method or "").strip()
+    is_test = _is_test_node(node_cfg)
+    is_inv = _is_investor_node(node_cfg)
+    now = _now_int()
+    best = _base_height(is_test)
+    cpid = "INVESTOR" if is_inv else (DEMO_CPID_TEST if is_test else DEMO_CPID_MAIN)
+    mag = 0.0 if is_inv else (68.0 if is_test else 142.5)
+    mag_unit = 0.25 if not is_test else 0.30
+    bal = 95_400.0 if is_test else (12_840.25 if is_inv else 48_250.75)
+
+    if m == "getblockchaininfo":
+        return {
+            "chain": "test" if is_test else "main",
+            "blocks": best,
+            "headers": best,
+            "bestblockhash": f"{'99' if is_test else 'aa'}{best:062x}",
+            "difficulty": 0.44 if is_test else 1.92,
+            "verificationprogress": 1.0,
+            "initialblockdownload": False,
+            "warnings": "",
+        }
+    if m == "getwalletinfo":
+        return {
+            "walletversion": 60000,
+            "balance": bal,
+            "stake": 0.0,
+            "unconfirmed_balance": 0.0,
+            "immature_balance": 0.0,
+            "txcount": 412,
+            "keypoolsize": 1000,
+            "paytxfee": 0.0001,
+            "unlocked_until": now + 86_400_000,
+            "unlock_scope": "staking_only",
+            "staking": True,
+        }
+    if m == "getstakinginfo":
+        return {
+            "enabled": True,
+            "staking": True,
+            "staking_only": True,
+            "difficulty": 0.44 if is_test else 1.92,
+            "stakeweight": {"valuesum": bal * 0.92},
+            "netstakingGRCvalue": 18_500_000.0 if not is_test else 2_400_000.0,
+            "expectedtime": 28800 if not is_inv else 72000,
+            "pending_reward": 0.0 if is_inv else (184.60 if not is_test else 412.80),
+            "CPID": cpid,
+            "researcher_status": "Investor" if is_inv else "Active",
+        }
+    if m == "getnetworkinfo":
+        return {
+            "version": 180331,
+            "subversion": "/Halford:5.5.3.0-dev/" if is_test else "/Halford:5.5.0.0/",
+            "protocolversion": 180331,
+            "timeoffset": 0,
+            "connections": 10,
+            "paytxfee": 0.0001,
+            "warnings": "",
+        }
+    if m == "getmininginfo":
+        return {
+            "blocks": best,
+            "difficulty": 0.44 if is_test else 1.92,
+            "CPID": cpid,
+            "current_magnitude": mag,
+            "Magnitude Unit": mag_unit,
+            "pending_reward": 0.0 if is_inv else (184.60 if not is_test else 412.80),
+        }
+    if m == "beaconstatus":
+        if is_inv:
+            return {"status": "Investor", "active": []}
+        return {
+            "active": [{
+                "cpid": cpid,
+                "address": "mvDemoTestWallet000000000000000001" if is_test else "S6DemoMainWallet000000000000000001",
+                "age": 42 * 86400,
+                "timestamp": now - 42 * 86400,
+                "renewable": False,
+                "status": "active",
+            }],
+            "pending": [],
+        }
+    if m == "uptime":
+        return 1_248_900
+    if m == "getclockstats":
+        return {
+            "time_quorum": True,
+            "peer_median": 0,
+            "offset": 0,
+            "blocks_seen": 14820,
+            "lead_over_16": 0,
+            "lead_over_32": 0,
+            "lead_over_48": 0,
+            "lead_over_128": 0,
+        }
+    if m == "getblockhash":
+        h = int(p[0]) if p else best
+        return f"{'99' if is_test else 'aa'}{h:062x}"
+    if m == "getblock":
+        bh = str(p[0]) if p else ""
+        try:
+            h = int(bh[2:], 16) if len(bh) == 64 else best
+        except ValueError:
+            h = best
+        return _make_demo_block(h, is_test)
+    if m == "getblockbynumber":
+        h = int(p[0]) if p else best
+        return _make_demo_block(h, is_test)
+    if m == "listtransactions":
+        txs = _demo_transactions(node_cfg)
+        limit = int(p[1]) if len(p) >= 2 else 40
+        return txs[-limit:]
+    if m == "listunspent":
+        return _demo_utxos(node_cfg)
+    if m == "getpeerinfo":
+        return _demo_peers(is_test)
+    if m == "superblockage":
+        return {
+            "Superblock Age": 21400,
+            "Superblock Timestamp": datetime.datetime.fromtimestamp(now - 21400, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+            "Superblock Block Number": (best // 960) * 960,
+            "Pending Superblock Height": ((best // 960) + 1) * 960,
+        }
+    if m == "explainmagnitude":
+        if is_inv:
+            return []
+        scale = 0.48 if is_test else 1.0
+        return [
+            {"project": "MilkyWay@home", "rac": round(185400.0 * scale, 1), "magnitude": round(48.5 * scale, 2)},
+            {"project": "Einstein@Home", "rac": round(142200.0 * scale, 1), "magnitude": round(39.0 * scale, 2)},
+            {"project": "World Community Grid", "rac": round(96800.0 * scale, 1), "magnitude": round(28.0 * scale, 2)},
+            {"project": "NFS@Home", "rac": round(64100.0 * scale, 1), "magnitude": round(16.5 * scale, 2)},
+            {"project": "Asteroids@home", "rac": round(41500.0 * scale, 1), "magnitude": round(10.5 * scale, 2)},
+            {"project": "Total", "rac": round(530000.0 * scale, 1), "magnitude": round(142.5 * scale, 2)},
+        ]
+    if m == "listprojects":
+        return {
+            "milkyway@home": {"display_name": "MilkyWay@home", "status": "Active", "display_url": "https://milkyway.cs.rpi.edu/milkyway/"},
+            "einstein@home": {"display_name": "Einstein@Home", "status": "Active", "display_url": "https://einsteinathome.org/"},
+            "world community grid": {"display_name": "World Community Grid", "status": "Active", "display_url": "https://www.worldcommunitygrid.org/"},
+            "nfs@home": {"display_name": "NFS@Home", "status": "Active", "display_url": "https://escatter11.fullerton.edu/nfs/"},
+            "asteroids@home": {"display_name": "Asteroids@home", "status": "Active", "display_url": "https://asteroidsathome.net/boinc/"},
+            "siDock@home": {"display_name": "SiDock@home", "status": "Active", "display_url": "https://www.sidock.si/sidock/"},
+        }
+    if m == "getmrcinfo":
+        if is_inv:
+            return {"error": "Investor mode"}
+        return {
+            "cpid": cpid,
+            "research_subsidy": 184.60 if not is_test else 412.80,
+            "fee": 2.15,
+            "mrc_output_limit_reached": False,
+            "last_block_height": best - 4200,
+        }
+    if m == "listsidestakes":
+        return [
+            {"address": "S6DemoSciencePool00000000000000002", "allocation": 5.0, "description": "BOINC Science Fund", "status": "Active"},
+        ]
+    if m == "magnitude":
+        if is_inv:
+            raise RuntimeError("No data for non-cruncher.")
+        return {
+            "CPID": cpid,
+            "Magnitude (Last Superblock)": mag,
+            "Current Magnitude Unit": mag_unit,
+            "Owed": 184.60 if not is_test else 412.80,
+            "Accrual Days": 5.2,
+            "Expected Earnings (Daily)": round(mag * mag_unit, 4),
+            "Expected Earnings (14 days)": round(mag * mag_unit * 14.0, 4),
+            "Lifetime Research Paid": 28_450.50 if not is_test else 64_120.0,
+            "Lifetime Magnitude Average": round(mag * 0.94, 2),
+            "Lifetime Payments": 318,
+        }
+    if m == "superblocks":
+        lookback = int(p[0]) if p else 14
+        req_cpid = str(p[2]) if len(p) >= 3 else ""
+        return _demo_superblocks(lookback, req_cpid, is_test)
+    if m == "listpolls":
+        inc_fin = bool(p[0]) if p else False
+        polls = [
+            {
+                "id": "demo-poll-001",
+                "title": "Whitelist Project Renewal: MilkyWay@home",
+                "question": "Should MilkyWay@home remain whitelisted for the next cycle?",
+                "poll_type": "Project",
+                "weight_type": "Magnitude + Balance",
+                "response_type": "Yes/No/Abstain",
+                "expiration": "2027-01-15 18:00:00",
+                "expired": False,
+                "votes": 148,
+                "url": "https://gridcoin.us",
+                "choices": [{"id": 0, "label": "Yes"}, {"id": 1, "label": "No"}, {"id": 2, "label": "Abstain"}],
+            },
+            {
+                "id": "demo-poll-002",
+                "title": "Community Science Outreach Grant Q1",
+                "question": "Approve 50,000 GRC foundation funding for university BOINC outreach?",
+                "poll_type": "Outreach",
+                "weight_type": "Magnitude + Balance",
+                "response_type": "Yes/No/Abstain",
+                "expiration": "2027-01-22 12:00:00",
+                "expired": False,
+                "votes": 94,
+                "url": "https://gridcoin.us",
+                "choices": [{"id": 0, "label": "Yes"}, {"id": 1, "label": "No"}, {"id": 2, "label": "Abstain"}],
+            },
+        ]
+        if inc_fin:
+            polls.append({
+                "id": "demo-poll-000",
+                "title": "Prairie Dawn Protocol Feature Signal",
+                "question": "Support block v16 post-quantum signature roadmap?",
+                "poll_type": "Development",
+                "weight_type": "Magnitude + Balance",
+                "response_type": "Yes/No/Abstain",
+                "expiration": "2026-12-10 00:00:00",
+                "expired": True,
+                "votes": 312,
+                "url": "https://gridcoin.us",
+                "choices": [{"id": 0, "label": "Yes"}, {"id": 1, "label": "No"}, {"id": 2, "label": "Abstain"}],
+            })
+        return polls
+    if m == "getpollresults":
+        return {
+            "poll_title": "Demo Poll Results",
+            "responses": [
+                {"choice": "Yes", "votes": 248, "weight": 8420000.0},
+                {"choice": "No", "votes": 39, "weight": 1120000.0},
+                {"choice": "Abstain", "votes": 25, "weight": 460000.0},
+            ],
+            "total_votes": 312,
+            "total_weight": 10000000.0,
+        }
+    if m == "listreceivedbyaddress":
+        addr = "mvDemoTestWallet000000000000000001" if is_test else "S6DemoMainWallet000000000000000001"
+        return [
+            {"address": addr, "label": "Primary Staking", "amount": bal, "confirmations": 1200},
+            {"address": f"{addr[:-1]}2", "label": "BOINC Rewards", "amount": 4200.0, "confirmations": 640},
+        ]
+    if m == "validateaddress":
+        a = str(p[0]) if p else ""
+        return {"isvalid": len(a) >= 24, "address": a, "ismine": a.startswith(("S6DemoMain", "mvDemoTest"))}
+    if m == "getnettotals":
+        elapsed = max(1.0, time.time() - _DEMO_START_TS)
+        # Smooth organic RX/TX movement so Live Net Traffic chart animates cleanly in --demo
+        rx = int(1_420_000_000 + elapsed * (18_000 + 9_500 * math.sin(elapsed * 0.5)))
+        tx = int(580_000_000 + elapsed * (6_400 + 3_200 * math.cos(elapsed * 0.4)))
+        return {"totalbytesrecv": rx, "totalbytessent": tx, "timemillis": int(time.time() * 1000)}
+    if m == "listbanned":
+        return []
+
+    # Mutating / admin RPCs are safely blocked in demo mode
+    raise RuntimeError("Demo mode: read-only simulation (no live daemon modified).")
+
+
+def demo_rpc_batch(node_cfg, calls):
+    out = {}
+    for i, (method, params) in enumerate(calls):
+        try:
+            out[i] = (demo_rpc_call(node_cfg, method, params), None)
+        except Exception as exc:
+            out[i] = (None, str(exc))
+    return out
+
+
+def demo_log_entries(node_cfg):
+    """Return clean, synthetic debug.log entries with zero private data."""
+    now = _now_int()
+    is_test = _is_test_node(node_cfg)
+    best = _base_height(is_test)
+    net_lbl = "testnet" if is_test else "mainnet"
+    raw_lines = [
+        (300, "info", f"Gridcoin Monitor --demo simulation active ({net_lbl}, zero network I/O)"),
+        (240, "ok", f"Connected to 10 P2P peers on {net_lbl}; network clock quorum active"),
+        (195, "info", f"Superblock {(best // 960) * 960:,} verified (14 whitelisted BOINC projects)"),
+        (150, "ok", f"Proof-of-Stake kernel active; wallet unlocked for staking only"),
+        (110, "info", f"UpdateTip: new best=aa{best - 2:012x}... height={best - 2:,} tx=4"),
+        (65, "warn", "Peer 198.51.100.28:32749 high latency (182 ms), keeping healthy outbound peers"),
+        (30, "ok", f"StakeMiner: eligible weight confirmed; monitoring height {best - 1:,}"),
+        (5, "ok", f"UpdateTip: new best=aa{best:012x}... height={best:,} progress=1.000000"),
+    ]
+    entries = []
+    for ago, sev, body in raw_lines:
+        ts = datetime.datetime.fromtimestamp(now - ago, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        entries.append({"time": ts, "severity": sev, "body": body, "raw": f"{ts} {body}"})
+    return entries

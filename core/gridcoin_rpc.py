@@ -162,6 +162,9 @@ def read_local_rpc_auth(node_cfg):
 
 def resolve_rpc_auth(node_cfg, force_refresh=False, timeout=8.0):
     """Resolve (rpc_user, rpc_password, auth_source) without ever persisting remote cookies."""
+    from core import demo_data
+    if demo_data.is_demo_mode():
+        return "demo", "demo", "Demo Simulation"
     cfg_user = (node_cfg.get("rpc_user") or "").strip()
     cfg_pass = str(node_cfg.get("rpc_password") or "")
     if cfg_user and cfg_pass:
@@ -237,6 +240,9 @@ def _http_json_rpc(host, port, user, passwd, payload_obj, timeout=6.0):
 
 def rpc_call(node_cfg, method, params=None, timeout=6.0):
     """Call a single JSON-RPC method with automatic tunnel setup and 401 cookie refresh."""
+    from core import demo_data
+    if demo_data.is_demo_mode():
+        return demo_data.demo_rpc_call(node_cfg, method, params)
     host, port = ssh_tunnel.resolve_rpc_endpoint(node_cfg, timeout=timeout)
     payload = {"jsonrpc": "1.0", "id": "gridcoin_mon", "method": method, "params": list(params or [])}
 
@@ -262,6 +268,9 @@ def rpc_batch(node_cfg, calls, timeout=6.0):
     """
     if not calls:
         return {}
+    from core import demo_data
+    if demo_data.is_demo_mode():
+        return demo_data.demo_rpc_batch(node_cfg, calls)
     host, port = ssh_tunnel.resolve_rpc_endpoint(node_cfg, timeout=timeout)
     payload = [
         {"jsonrpc": "1.0", "id": idx, "method": m, "params": list(p or [])}
@@ -407,6 +416,9 @@ def read_local_debug_log(node_cfg, max_lines=150):
 
 def get_debug_log(node_cfg, max_lines=150, timeout=8.0):
     """Fetch and parse the latest debug.log lines from local disk or remote SSH host."""
+    from core import demo_data
+    if demo_data.is_demo_mode():
+        return demo_data.demo_log_entries(node_cfg)[-max(1, int(max_lines)):]
     if ssh_remote.is_local_host(node_cfg.get("host")):
         raw = read_local_debug_log(node_cfg, max_lines=max_lines)
     else:

@@ -60,11 +60,13 @@ def select_frontend(argv=None, env=None, platform_name=None, gtk_available=None)
 def _print_help():
     print(
         f"{APP_NAME} v{APP_VERSION}\n\n"
-        "Usage: gridcoin-mon [--gtk | --tui | --version | --help]\n\n"
+        "Usage: gridcoin-mon [--gtk | --tui] [--demo] [--version | --help]\n\n"
         "  (default)       Launch GTK 4 GUI when a desktop display & GTK 4 are available,\n"
         "                  otherwise fall back automatically to the Terminal TUI.\n"
         "  --gtk, --gui    Launch the GTK 4 desktop interface (same as `gridcoin-gtk`).\n"
         "  --tui, --cli    Launch the interactive Terminal TUI (same as `gridcoin-watch`).\n"
+        "  --demo          Launch offline synthetic demo mode (zero network/SSH/disk I/O,\n"
+        "                  safe for public screenshots and UI previews).\n"
         "  -V, --version   Show version and exit.\n"
         "  -h, --help      Show this help message and exit."
     )

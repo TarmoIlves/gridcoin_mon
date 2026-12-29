@@ -237,6 +237,10 @@ def parse_gridcoin_conf_text(text, network="mainnet"):
 
 
 def load_config(path=None):
+    if path is None:
+        from core import demo_data
+        if demo_data.is_demo_mode():
+            return demo_data.get_demo_config()
     target = path or CONFIG_FILE
     merged = json.loads(json.dumps(DEFAULT_CONFIG))
     if not os.path.exists(target):
@@ -266,6 +270,10 @@ def load_config(path=None):
 
 
 def save_config(cfg, path=None):
+    if path is None:
+        from core import demo_data
+        if demo_data.is_demo_mode():
+            return
     target = path or CONFIG_FILE
     data = json.loads(json.dumps(cfg))
     data["nodes"] = [normalize_node(n) for n in (data.get("nodes") or [])] or [default_node()]

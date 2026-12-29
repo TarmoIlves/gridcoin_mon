@@ -71,6 +71,10 @@ def main():
                 out_f = args[i + 1]
         return _run_smoke_test(out_file=out_f)
 
+    if "--demo" in args:
+        from core import demo_data
+        demo_data.enable_demo_mode()
+
     try:
         import gi
         gi.require_version("Gtk", "4.0")

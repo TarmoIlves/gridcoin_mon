@@ -65,6 +65,10 @@ class _RawTerminal:
 
 
 def main():
+    if "--demo" in sys.argv[1:]:
+        from core import demo_data
+        demo_data.enable_demo_mode()
+
     if not sys.stdin.isatty():
         sys.stderr.write("gridcoin-watch requires an interactive terminal (TTY).\n")
         return 1
