@@ -1,11 +1,12 @@
-"""GTK 4 native Cairo Statistics & Analytics Charts dialog (zero pip dependencies).
+"""GTK 4 native Cairo On-Chain Statistics & Analytics Charts dialog (zero pip deps).
 
-Provides 5 interactive charts with mouse hover tooltips and timeframe switching:
-  1. Staking & POR Earnings + Cumulative GRC Curve
+All historical data is queried directly from the connected `gridcoinresearchd`
+blockchain & wallet RPCs (no local history database):
+  1. Earnings (PoS vs POR) + Cumulative GRC Curve + POR Projections
   2. Staking Frequency & Actual vs Estimated Stake Interval
-  3. UTXO Size Distribution Histogram (Mature vs Immature)
-  4. Live Network Traffic (RX/TX KB/s + cumulative totals)
-  5. Local Node Metrics History (Magnitude, Pending Research, Difficulty, Net Weight)
+  3. UTXO Size Distribution & Staking Health (Active % / Cooldown / Next Mature)
+  4. On-Chain Trends (Your CPID Magnitude, Network Difficulty, Mag Unit, Active Beacons)
+  5. BOINC Projects Breakdown (Magnitude & Est. GRC/day) + Live Net Traffic toggle
 """
 
 import math
@@ -37,7 +38,9 @@ def _fmt_short_num(val):
         return f"{v:.0f}"
     if av >= 10:
         return f"{v:.1f}"
-    return f"{v:.2f}"
+    if av >= 1:
+        return f"{v:.2f}"
+    return f"{v:.3f}"
 
 
 class _CairoChartCanvas(Gtk.DrawingArea):
@@ -68,7 +71,6 @@ class _CairoChartCanvas(Gtk.DrawingArea):
         self.queue_draw()
 
     def _on_draw(self, _area, cr, width, height):
-        # Soft dark card canvas background
         cr.set_source_rgba(0.04, 0.07, 0.12, 0.65)
         cr.rectangle(0, 0, width, height)
         cr.fill()
@@ -139,10 +141,10 @@ def _draw_tooltip(cr, w, h, anchor_x, anchor_y, lines):
 
 
 class StatisticsDialog(Gtk.Window):
-    """Interactive Statistics & Analytics Charts window (GTK 4 Cairo)."""
+    """Interactive On-Chain Statistics & Analytics Charts window (GTK 4 Cairo)."""
 
     def __init__(self, parent, node_cfg, summary=None):
-        w, h = scale_dialog_size(parent, 920, 620)
+        w, h = scale_dialog_size(parent, 960, 640)
         node_name = (node_cfg or {}).get("name") or (node_cfg or {}).get("host") or "Node"
         is_test = bool((summary or {}).get("is_testnet")) or (node_cfg or {}).get("network") == "testnet"
         tag = " [TESTNET]" if is_test else ""
@@ -162,9 +164,13 @@ class StatisticsDialog(Gtk.Window):
         self._summary = dict(summary or {})
         self._tf = "30d"
         self._bundle = None
-        self._metrics = None
-        self._trend_metric = "magnitude"
+        self._trends = None
+        self._proj_data = None
+        self._trend_metric = "cpid_magnitude"
+        self._trend_auto_selected = False
+        self._tab5_mode = "projects"  # "projects" | "traffic"
         self._traffic_timer_id = None
+        self._load_seq = 0
         self._closing = False
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -174,7 +180,7 @@ class StatisticsDialog(Gtk.Window):
 
         # Top control bar (Timeframe selector + Refresh)
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.lbl_status = Gtk.Label(label="Loading wallet & network analytics...", xalign=0, hexpand=True, wrap=True)
+        self.lbl_status = Gtk.Label(label="Querying on-chain blocks, superblocks & wallet stats...", xalign=0, hexpand=True, wrap=True)
         self.lbl_status.add_css_class("accent")
         top.append(self.lbl_status)
 
@@ -194,11 +200,11 @@ class StatisticsDialog(Gtk.Window):
         top.append(self.btn_refresh)
         root.append(top)
 
-        # Notebook with 5 Cairo chart tabs
+        # Notebook with 5 On-Chain Cairo chart tabs
         self.nb = Gtk.Notebook(vexpand=True)
         root.append(self.nb)
 
-        # Tab 1: Earnings & Cumulative
+        # Tab 1: Earnings (PoS vs POR) & Cumulative
         self.lbl_earn_kpi = Gtk.Label(label="", xalign=0, wrap=True)
         self.lbl_earn_kpi.add_css_class("muted")
         self.cv_earnings = _CairoChartCanvas(self._draw_earnings)
@@ -210,34 +216,46 @@ class StatisticsDialog(Gtk.Window):
         self.cv_freq = _CairoChartCanvas(self._draw_frequency)
         self.nb.append_page(self._wrap_tab(self.lbl_freq_kpi, self.cv_freq), Gtk.Label(label="⏱ Staking Freq"))
 
-        # Tab 3: UTXO Histogram
+        # Tab 3: UTXOs & Staking Health
         self.lbl_utxo_kpi = Gtk.Label(label="", xalign=0, wrap=True)
         self.lbl_utxo_kpi.add_css_class("muted")
         self.cv_utxo = _CairoChartCanvas(self._draw_utxo)
         self.nb.append_page(self._wrap_tab(self.lbl_utxo_kpi, self.cv_utxo), Gtk.Label(label="🪙 UTXOs"))
 
-        # Tab 4: Live Network Traffic
-        self.lbl_traf_kpi = Gtk.Label(label="", xalign=0, wrap=True)
-        self.lbl_traf_kpi.add_css_class("muted")
-        self.cv_traffic = _CairoChartCanvas(self._draw_traffic)
-        self.nb.append_page(self._wrap_tab(self.lbl_traf_kpi, self.cv_traffic), Gtk.Label(label="📡 Net Traffic"))
-
-        # Tab 5: Local Node Trends (metrics_history.jsonl)
+        # Tab 4: On-Chain Trends (Superblocks + Sampled Blocks)
         trend_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.lbl_trend_kpi = Gtk.Label(label="", xalign=0, hexpand=True, wrap=True)
         self.lbl_trend_kpi.add_css_class("muted")
-        self.dd_trend = Gtk.DropDown.new_from_strings([
-            "Magnitude",
-            "Pending Research (Sawtooth)",
-            "Network Difficulty",
-            "Net Weight (GRC)",
-        ])
-        self._trend_keys = ["magnitude", "pending_reward", "difficulty", "net_weight"]
+        self._trend_defs = [
+            ("cpid_magnitude", "Your CPID Magnitude (Superblocks)"),
+            ("difficulty", "Network Difficulty (On-Chain)"),
+            ("magnitude_unit", "Magnitude Unit (GRC/Mag/day)"),
+            ("active_beacons", "Active Beacons (Superblocks)"),
+        ]
+        self.dd_trend = Gtk.DropDown.new_from_strings([lbl for _, lbl in self._trend_defs])
         self.dd_trend.connect("notify::selected", self._on_trend_changed)
         trend_bar.append(self.lbl_trend_kpi)
         trend_bar.append(self.dd_trend)
         self.cv_trends = _CairoChartCanvas(self._draw_trends)
-        self.nb.append_page(self._wrap_tab(trend_bar, self.cv_trends), Gtk.Label(label="📈 Node Trends"))
+        self.nb.append_page(self._wrap_tab(trend_bar, self.cv_trends), Gtk.Label(label="📈 Chain Trends"))
+
+        # Tab 5: BOINC Projects Breakdown / Live Net Traffic
+        p5_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lbl_p5_kpi = Gtk.Label(label="", xalign=0, hexpand=True, wrap=True)
+        self.lbl_p5_kpi.add_css_class("muted")
+        p5_toggle = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        p5_toggle.add_css_class("linked")
+        self.btn_mode_proj = Gtk.ToggleButton(label="🔬 Projects")
+        self.btn_mode_proj.set_active(True)
+        self.btn_mode_net = Gtk.ToggleButton(label="📡 Net Traffic")
+        self.btn_mode_proj.connect("toggled", self._on_tab5_mode, "projects")
+        self.btn_mode_net.connect("toggled", self._on_tab5_mode, "traffic")
+        p5_toggle.append(self.btn_mode_proj)
+        p5_toggle.append(self.btn_mode_net)
+        p5_bar.append(self.lbl_p5_kpi)
+        p5_bar.append(p5_toggle)
+        self.cv_p5 = _CairoChartCanvas(self._draw_tab5)
+        self.nb.append_page(self._wrap_tab(p5_bar, self.cv_p5), Gtk.Label(label="🔬 Projects / Net"))
 
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
         btn_close = Gtk.Button(label="Close")
@@ -277,26 +295,48 @@ class StatisticsDialog(Gtk.Window):
         for k, b in self._tf_buttons.items():
             if k != key and b.get_active():
                 b.set_active(False)
-        self._refresh_views()
+        # Re-query on-chain samples for the new timeframe (confirmed blocks hit in-memory cache)
+        self._load_async()
 
     def _on_trend_changed(self, *_):
         idx = self.dd_trend.get_selected()
-        if 0 <= idx < len(self._trend_keys):
-            self._trend_metric = self._trend_keys[idx]
+        if 0 <= idx < len(self._trend_defs):
+            self._trend_metric = self._trend_defs[idx][0]
+            self._update_trend_kpi()
             self.cv_trends.queue_draw()
 
+    def _on_tab5_mode(self, btn, mode):
+        if not btn.get_active():
+            if self._tab5_mode == mode:
+                btn.set_active(True)
+            return
+        if self._tab5_mode == mode:
+            return
+        self._tab5_mode = mode
+        other = self.btn_mode_net if mode == "projects" else self.btn_mode_proj
+        if other.get_active():
+            other.set_active(False)
+        self._update_tab5_kpi()
+        self.cv_p5.queue_draw()
+
+    def _days(self):
+        return analytics.TIMEFRAME_DAYS.get(self._tf)
+
     def _load_async(self):
+        self._load_seq += 1
+        seq = self._load_seq
+        days = self._days()
         self.btn_refresh.set_sensitive(False)
-        self.lbl_status.set_text("Fetching transactions, UTXOs & network totals...")
+        self.lbl_status.set_text(f"Querying on-chain data ({self._tf.upper()}) directly from daemon...")
 
         def _worker():
-            bundle, err = analytics.fetch_analytics_bundle(self._node_cfg, tx_limit=1000)
-            GLib.idle_add(self._on_loaded, bundle, err)
+            bundle, err = analytics.fetch_analytics_bundle(self._node_cfg, days=days, tx_limit=2000)
+            GLib.idle_add(self._on_loaded, seq, bundle, err)
 
         threading.Thread(target=_worker, name="gridcoin-charts", daemon=True).start()
 
-    def _on_loaded(self, bundle, err):
-        if self._closing:
+    def _on_loaded(self, seq, bundle, err):
+        if self._closing or seq != self._load_seq:
             return False
         self.btn_refresh.set_sensitive(True)
         if err or not bundle:
@@ -309,8 +349,8 @@ class StatisticsDialog(Gtk.Window):
     def _poll_traffic_tick(self):
         if self._closing or not self._bundle:
             return not self._closing
-        # Only sample live traffic when user is viewing Network Traffic tab (page 3)
-        if self.nb.get_current_page() != 3:
+        # Sample live traffic when viewing Projects/Net tab in Net Traffic mode (page 4)
+        if self.nb.get_current_page() != 4 or self._tab5_mode != "traffic":
             return True
 
         def _worker():
@@ -334,67 +374,131 @@ class StatisticsDialog(Gtk.Window):
         self._bundle["bytes_recv"] = int(nt.get("totalbytesrecv") or 0)
         self._bundle["bytes_sent"] = int(nt.get("totalbytessent") or 0)
         self._bundle["traffic"] = samples
-        self._update_traffic_kpi()
-        self.cv_traffic.queue_draw()
+        self._update_tab5_kpi()
+        self.cv_p5.queue_draw()
         return False
-
-    def _days(self):
-        return analytics.TIMEFRAME_DAYS.get(self._tf)
 
     def _refresh_views(self):
         if not self._bundle:
             return
         days = self._days()
         unit = self._bundle["unit"]
-        chain = self._bundle["chain"]
+        b_rew = self._bundle.get("block_rewards") or {}
+        proj = self._bundle.get("projections") or {}
 
-        self._earn = analytics.build_earnings_series(self._bundle["txs"], days=days)
+        self._earn = analytics.build_earnings_series(self._bundle["txs"], days=days, block_rewards=b_rew)
         self._freq = analytics.build_stake_frequency(
-            self._bundle["txs"], days=days, expected_time_sec=self._bundle.get("expected_time")
+            self._bundle["txs"],
+            days=days,
+            expected_time_sec=self._bundle.get("expected_time"),
+            block_rewards=b_rew,
         )
-        self._utxo_hist = analytics.build_utxo_histogram(self._bundle["utxos"])
-        self._metrics = analytics.load_metrics_series(self._node_cfg, chain=chain, days=days)
+        self._utxo_hist = analytics.build_utxo_histogram(
+            self._bundle["utxos"], staking_info=self._bundle.get("staking_info")
+        )
+        self._trends = analytics.build_chain_trends(
+            self._bundle.get("superblocks") or [],
+            self._bundle.get("block_samples") or [],
+            days=days,
+        )
+        self._proj_data = analytics.build_project_breakdown(
+            self._bundle.get("explain_magnitude") or [],
+            magnitude_unit=proj.get("magnitude_unit", 0.0),
+        )
+
+        # For Investor wallets (no CPID magnitude), default Chain Trends to Network Difficulty
+        if not self._trend_auto_selected:
+            self._trend_auto_selected = True
+            if not self._trends.get("has_cpid_magnitude"):
+                self._trend_metric = "difficulty"
+                self.dd_trend.set_selected(1)
 
         tf_lbl = self._tf.upper()
+        sb_cnt = len(self._bundle.get("superblocks") or [])
         self.lbl_status.set_text(
-            f"Timeframe: {tf_lbl}  •  Loaded {len(self._bundle['txs'])} txs & {len(self._bundle['utxos'])} UTXOs"
+            f"On-Chain ({tf_lbl})  •  {len(self._bundle['txs'])} txs  •  "
+            f"{len(b_rew)} stake blocks  •  {sb_cnt} superblocks  •  {len(self._bundle['utxos'])} UTXOs"
         )
-        self.lbl_earn_kpi.set_text(
-            f"Total Earned ({tf_lbl}): +{self._earn['total_grc']:,.2f} {unit}  •  "
-            f"Stakes: {self._earn['total_stakes']}  •  Avg/day: +{self._earn['avg_per_day']:,.2f} {unit}  •  "
-            f"Bars: Staked (cyan) / POR (gold)  |  Line: Cumulative {unit} (purple)"
-        )
+
+        earn_parts = [
+            f"Total ({tf_lbl}): +{self._earn['total_grc']:,.2f} {unit} "
+            f"(PoS: +{self._earn['total_pos_grc']:,.2f} | POR: +{self._earn['total_por_grc']:,.2f})",
+            f"Stakes: {self._earn['total_stakes']}",
+            f"Avg/day: +{self._earn['avg_per_day']:,.2f} {unit}",
+        ]
+        if proj.get("is_cruncher"):
+            earn_parts.append(
+                f"Est. POR: +{proj['expected_daily_grc']:,.2f}/d (+{proj['expected_monthly_grc']:,.1f}/mo)"
+            )
+            if proj.get("lifetime_research_paid", 0) > 0:
+                earn_parts.append(f"Lifetime POR: {proj['lifetime_research_paid']:,.1f} {unit}")
+        self.lbl_earn_kpi.set_text("  •  ".join(earn_parts))
+
         self.lbl_freq_kpi.set_text(
             f"Stakes ({tf_lbl}): {self._freq['total_stakes']}  •  "
-            f"Actual Avg Interval: {self._freq['avg_interval_str']}  •  "
+            f"Actual Avg: {self._freq['avg_interval_str']}  •  "
             f"Median: {self._freq['median_interval_str']}  •  "
-            f"Daemon Est. Time-to-Stake: {self._freq['expected_time_str']}"
-        )
-        us = self._utxo_hist["summary"]
-        self.lbl_utxo_kpi.set_text(
-            f"Total: {us['total_count']} UTXOs ({us['total_grc']:,.2f} {unit})  •  "
-            f"Mature (>16h, green): {us['mature_count']} ({us['mature_grc']:,.2f})  •  "
-            f"Immature (amber): {us['immature_count']} ({us['immature_grc']:,.2f})"
-        )
-        self._update_traffic_kpi()
-        self.lbl_trend_kpi.set_text(
-            f"Recorded local history samples ({tf_lbl}): {self._metrics['count']}  "
-            f"(metrics_history.jsonl, sampled every 15 min)"
+            f"Min/Max: {self._freq['min_interval_str']} / {self._freq['max_interval_str']}  •  "
+            f"Daemon Est: {self._freq['expected_time_str']}"
         )
 
-        for cv in (self.cv_earnings, self.cv_freq, self.cv_utxo, self.cv_traffic, self.cv_trends):
+        us = self._utxo_hist["summary"]
+        uh = self._utxo_hist["health"]
+        self.lbl_utxo_kpi.set_text(
+            f"UTXOs: {us['total_count']} ({us['total_grc']:,.2f} {unit})  •  "
+            f"Active Staking (>16h): {uh['mature_pct']:.1f}% ({us['mature_count']})  •  "
+            f"Cooldown: {uh['immature_pct']:.1f}% (Next mature: {uh['next_mature_str']})  •  "
+            f"Avg: {uh['avg_utxo_grc']:,.1f} {unit}  •  {uh['health_note']}"
+        )
+
+        self._update_trend_kpi()
+        self._update_tab5_kpi()
+
+        for cv in (self.cv_earnings, self.cv_freq, self.cv_utxo, self.cv_trends, self.cv_p5):
             cv.queue_draw()
 
-    def _update_traffic_kpi(self):
+    def _update_trend_kpi(self):
+        if not self._trends:
+            return
+        ser = self._trends.get(self._trend_metric) or {}
+        cnt = ser.get("count", 0)
+        if cnt < 1:
+            if self._trend_metric == "cpid_magnitude":
+                self.lbl_trend_kpi.set_text("No CPID magnitude found in superblocks (Investor mode or inactive beacon).")
+            else:
+                self.lbl_trend_kpi.set_text("No on-chain trend samples available for this timeframe.")
+            return
+        self.lbl_trend_kpi.set_text(
+            f"On-Chain Samples ({self._tf.upper()}): {cnt}  •  "
+            f"Latest: {ser['latest']:,.4f}  •  Avg: {ser['avg']:,.4f}  •  "
+            f"Min: {ser['min']:,.4f}  •  Max: {ser['max']:,.4f}"
+        )
+
+    def _update_tab5_kpi(self):
         if not self._bundle:
             return
-        tr = self._bundle.get("traffic") or []
-        last = tr[-1] if tr else {"rx_kbs": 0.0, "tx_kbs": 0.0}
-        self.lbl_traf_kpi.set_text(
-            f"Total Recv: {gridcoin_rpc.fmt_bytes(self._bundle['bytes_recv'])}  •  "
-            f"Total Sent: {gridcoin_rpc.fmt_bytes(self._bundle['bytes_sent'])}  •  "
-            f"Live RX (cyan): {last['rx_kbs']:.2f} KB/s  •  TX (amber): {last['tx_kbs']:.2f} KB/s  (auto-samples every 5s)"
-        )
+        unit = self._bundle["unit"]
+        if self._tab5_mode == "projects":
+            pd = self._proj_data or {}
+            projs = pd.get("projects") or []
+            if not projs:
+                self.lbl_p5_kpi.set_text(
+                    "No active BOINC project magnitude reported by daemon (`explainmagnitude`). Switch to Net Traffic to view P2P rates."
+                )
+            else:
+                self.lbl_p5_kpi.set_text(
+                    f"Active Projects: {len(projs)}  •  Total Mag: {pd['total_magnitude']:,.2f}  •  "
+                    f"Mag Unit: {pd['magnitude_unit']:.4f} {unit}/Mag/d  •  "
+                    f"Est. POR: +{pd['total_daily_grc']:,.2f} {unit}/d (+{pd['total_monthly_grc']:,.1f} {unit}/mo)"
+                )
+        else:
+            tr = self._bundle.get("traffic") or []
+            last = tr[-1] if tr else {"rx_kbs": 0.0, "tx_kbs": 0.0}
+            self.lbl_p5_kpi.set_text(
+                f"Total Recv: {gridcoin_rpc.fmt_bytes(self._bundle['bytes_recv'])}  •  "
+                f"Total Sent: {gridcoin_rpc.fmt_bytes(self._bundle['bytes_sent'])}  •  "
+                f"Live RX (cyan): {last['rx_kbs']:.2f} KB/s  •  TX (amber): {last['tx_kbs']:.2f} KB/s  (auto-samples every 5s)"
+            )
 
     # ---- Cairo Chart Drawing Functions ----
 
@@ -417,14 +521,14 @@ class StatisticsDialog(Gtk.Window):
         if hx is not None and left <= hx <= left + pw and top <= hy <= top + ph:
             hover_idx = max(0, min(n - 1, int((hx - left) / slot_w)))
 
-        # Stacked bars (Staked cyan + POR gold)
+        # Stacked bars: PoS interest (cyan) + POR research reward (gold)
         for i in range(n):
             x = left + i * slot_w + (slot_w - bar_w) / 2.0
             st_v = data["stake_vals"][i]
             por_v = data["por_vals"][i]
             st_h = (st_v / max_bar) * ph
             por_h = (por_v / max_bar) * ph
-            alpha = 1.0 if i == hover_idx else 0.78
+            alpha = 1.0 if i == hover_idx else 0.82
             if st_h > 0:
                 cr.set_source_rgba(0.0, 0.82, 1.0, alpha)
                 cr.rectangle(x, top + ph - st_h, bar_w, st_h)
@@ -434,7 +538,7 @@ class StatisticsDialog(Gtk.Window):
                 cr.rectangle(x, top + ph - st_h - por_h, bar_w, por_h)
                 cr.fill()
 
-        # Cumulative curve (purple line)
+        # Cumulative curve (purple)
         cr.set_source_rgba(0.75, 0.55, 1.0, 0.95)
         cr.set_line_width(2.2)
         for i, cv in enumerate(data["cumulative_vals"]):
@@ -446,9 +550,23 @@ class StatisticsDialog(Gtk.Window):
                 cr.line_to(px, py)
         cr.stroke()
 
-        # X labels (spaced cleanly)
+        # Legend in top-left of plot
         cr.select_font_face("Monospace", 0, 0)
         cr.set_font_size(10)
+        lx = left + 8
+        for col, lbl in (
+            ((0.0, 0.82, 1.0, 0.95), "PoS"),
+            ((1.0, 0.78, 0.20, 0.95), "POR"),
+            ((0.75, 0.55, 1.0, 0.95), "Cumulative"),
+        ):
+            cr.set_source_rgba(*col)
+            cr.rectangle(lx, top + 4, 9, 9)
+            cr.fill()
+            cr.set_source_rgba(0.85, 0.90, 0.96, 0.9)
+            cr.move_to(lx + 13, top + 12)
+            cr.show_text(lbl)
+            lx += 22 + cr.text_extents(lbl).width + 8
+
         cr.set_source_rgba(0.72, 0.80, 0.88, 0.85)
         step = max(1, int(math.ceil(n / max(2.0, pw / 62.0))))
         for i in range(0, n, step):
@@ -466,9 +584,10 @@ class StatisticsDialog(Gtk.Window):
             cr.stroke()
             lines = [
                 f"Date: {data['full_dates'][hover_idx]} ({data['granularity']})",
-                f"Earned: +{data['total_vals'][hover_idx]:,.4f} {unit}",
-                f"Stakes: {data['stake_counts'][hover_idx]}",
-                f"Cumulative: {data['cumulative_vals'][hover_idx]:,.2f} {unit}",
+                f"PoS Interest: +{data['stake_vals'][hover_idx]:,.4f} {unit}",
+                f"POR Research: +{data['por_vals'][hover_idx]:,.4f} {unit}",
+                f"Total Earned: +{data['total_vals'][hover_idx]:,.4f} {unit} ({data['stake_counts'][hover_idx]} stk)",
+                f"Cumulative:    {data['cumulative_vals'][hover_idx]:,.2f} {unit}",
             ]
             _draw_tooltip(cr, w, h, hx, hy, lines)
 
@@ -548,7 +667,6 @@ class StatisticsDialog(Gtk.Window):
                 cr.rectangle(x, top + ph - mh - ih, bar_w, ih)
                 cr.fill()
 
-            # Count label above bar
             if b["total_count"] > 0:
                 clbl = str(b["total_count"])
                 ext = cr.text_extents(clbl)
@@ -556,7 +674,6 @@ class StatisticsDialog(Gtk.Window):
                 cr.move_to(x + (bar_w - ext.width) / 2.0, top + ph - mh - ih - 6)
                 cr.show_text(clbl)
 
-            # X label
             xlbl = b["label"]
             ext = cr.text_extents(xlbl)
             cr.set_source_rgba(0.75, 0.83, 0.91, 0.9)
@@ -569,6 +686,163 @@ class StatisticsDialog(Gtk.Window):
                 f"Bucket: {b['label']} {unit}",
                 f"Mature (>16h): {b['mature_count']} ({b['mature_grc']:,.2f} {unit})",
                 f"Immature:      {b['immature_count']} ({b['immature_grc']:,.2f} {unit})",
+            ])
+
+    def _draw_trends(self, cr, w, h, hx, hy):
+        trends = self._trends
+        ser = (trends or {}).get(self._trend_metric)
+        if not ser or ser["count"] < 2:
+            msg = (
+                "No CPID magnitude in recent superblocks (Investor mode or inactive beacon)."
+                if self._trend_metric == "cpid_magnitude"
+                else "Not enough on-chain samples in this timeframe."
+            )
+            _draw_empty(cr, w, h, msg)
+            return
+
+        vals = ser["values"]
+        labels = ser["labels"]
+        full_dates = ser["full_dates"]
+        n = len(vals)
+        left, right, top, bottom = 68, 24, 22, 34
+        pw, ph = max(40, w - left - right), max(40, h - top - bottom)
+        max_v = max(max(vals, default=0.0), 0.0001) * 1.15
+        _draw_grid_and_axes(cr, left, top, pw, ph, max_v, steps=4)
+
+        palette = {
+            "cpid_magnitude": ((0.0, 0.84, 1.0), "CPID Magnitude"),
+            "difficulty": ((1.0, 0.72, 0.22), "Network Difficulty"),
+            "magnitude_unit": ((0.28, 0.88, 0.56), "Magnitude Unit"),
+            "active_beacons": ((0.75, 0.55, 1.0), "Active Beacons"),
+        }
+        (r, g, b), m_lbl = palette.get(self._trend_metric, ((0.0, 0.84, 1.0), self._trend_metric))
+
+        pts = [
+            (left + (i / float(max(1, n - 1))) * pw, top + ph - (v / max_v) * ph)
+            for i, v in enumerate(vals)
+        ]
+        cr.set_source_rgba(r, g, b, 0.16)
+        cr.move_to(pts[0][0], top + ph)
+        for px, py in pts:
+            cr.line_to(px, py)
+        cr.line_to(pts[-1][0], top + ph)
+        cr.close_path()
+        cr.fill()
+
+        cr.set_source_rgba(r, g, b, 0.95)
+        cr.set_line_width(2.2)
+        for i, (px, py) in enumerate(pts):
+            if i == 0:
+                cr.move_to(px, py)
+            else:
+                cr.line_to(px, py)
+        cr.stroke()
+
+        # Draw subtle point markers when count is modest
+        if n <= 40:
+            cr.set_source_rgba(r, g, b, 0.95)
+            for px, py in pts:
+                cr.arc(px, py, 2.5, 0, 2 * math.pi)
+                cr.fill()
+
+        cr.select_font_face("Monospace", 0, 0)
+        cr.set_font_size(10)
+        cr.set_source_rgba(0.72, 0.80, 0.88, 0.85)
+        step = max(1, int(math.ceil(n / max(2.0, pw / 72.0))))
+        for i in range(0, n, step):
+            lbl = labels[i]
+            px = pts[i][0] - cr.text_extents(lbl).width / 2.0
+            cr.move_to(max(left, min(px, left + pw - 50)), top + ph + 18)
+            cr.show_text(lbl)
+
+        if hx is not None and left <= hx <= left + pw and top <= hy <= top + ph:
+            idx = max(0, min(n - 1, int(round(((hx - left) / pw) * (n - 1)))))
+            px, py = pts[idx]
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.30)
+            cr.set_line_width(1.0)
+            cr.move_to(px, top)
+            cr.line_to(px, top + ph)
+            cr.stroke()
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
+            cr.arc(px, py, 4.0, 0, 2 * math.pi)
+            cr.fill()
+            _draw_tooltip(cr, w, h, hx, hy, [
+                f"{full_dates[idx]}",
+                f"{m_lbl}: {vals[idx]:,.4f}",
+            ])
+
+    def _draw_tab5(self, cr, w, h, hx, hy):
+        if self._tab5_mode == "traffic":
+            self._draw_traffic(cr, w, h, hx, hy)
+        else:
+            self._draw_projects(cr, w, h, hx, hy)
+
+    def _draw_projects(self, cr, w, h, hx, hy):
+        pd = self._proj_data
+        rows = (pd or {}).get("projects") or []
+        if not rows:
+            _draw_empty(cr, w, h, "No active BOINC project magnitude reported by daemon.")
+            return
+        unit = self._bundle["unit"]
+        shown = rows[:12]
+        n = len(shown)
+
+        left, right, top, bottom = 156, 148, 18, 22
+        pw, ph = max(80, w - left - right), max(60, h - top - bottom)
+        max_mag = max(max(r["magnitude"] for r in shown), 0.1)
+        row_h = ph / float(n)
+        bar_h = min(28.0, max(10.0, row_h * 0.64))
+
+        bar_colors = [
+            (0.0, 0.82, 1.0),
+            (0.28, 0.88, 0.56),
+            (0.75, 0.55, 1.0),
+            (1.0, 0.78, 0.20),
+            (1.0, 0.48, 0.52),
+            (0.40, 0.72, 1.0),
+        ]
+
+        hover_idx = None
+        if hx is not None and top <= hy <= top + ph:
+            hover_idx = max(0, min(n - 1, int((hy - top) / row_h)))
+
+        cr.select_font_face("Monospace", 0, 0)
+        cr.set_font_size(11)
+        for i, r in enumerate(shown):
+            cy = top + i * row_h + (row_h - bar_h) / 2.0
+            bw = max(2.0, (r["magnitude"] / max_mag) * pw)
+            col = bar_colors[i % len(bar_colors)]
+            alpha = 1.0 if i == hover_idx else 0.82
+
+            # Subtle track
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.06)
+            cr.rectangle(left, cy, pw, bar_h)
+            cr.fill()
+
+            cr.set_source_rgba(col[0], col[1], col[2], alpha)
+            cr.rectangle(left, cy, bw, bar_h)
+            cr.fill()
+
+            # Project name on left
+            pname = r["project"][:18]
+            ext = cr.text_extents(pname)
+            cr.set_source_rgba(0.92, 0.96, 1.0, 0.95 if i == hover_idx else 0.85)
+            cr.move_to(max(6, left - ext.width - 10), cy + bar_h * 0.72)
+            cr.show_text(pname)
+
+            # Value summary on right
+            rlbl = f"{r['magnitude']:.1f} ({r['share_pct']:.0f}%) +{r['est_daily_grc']:.2f}/d"
+            cr.set_source_rgba(0.80, 0.88, 0.95, 0.95)
+            cr.move_to(left + pw + 8, cy + bar_h * 0.72)
+            cr.show_text(rlbl)
+
+        if hover_idx is not None:
+            r = shown[hover_idx]
+            _draw_tooltip(cr, w, h, hx, hy, [
+                f"Project: {r['project']}",
+                f"Magnitude: {r['magnitude']:,.2f} ({r['share_pct']:.1f}%)",
+                f"RAC:       {r['rac']:,.1f}",
+                f"Est. POR:  +{r['est_daily_grc']:,.2f} {unit}/day (+{r['est_monthly_grc']:,.1f}/mo)",
             ])
 
     def _draw_traffic(self, cr, w, h, hx, hy):
@@ -604,61 +878,4 @@ class StatisticsDialog(Gtk.Window):
                 f"Time: {s['time_lbl']}",
                 f"RX: {s['rx_kbs']:.2f} KB/s",
                 f"TX: {s['tx_kbs']:.2f} KB/s",
-            ])
-
-    def _draw_trends(self, cr, w, h, hx, hy):
-        m = self._metrics
-        if not m or m["count"] < 2:
-            _draw_empty(
-                cr,
-                w,
-                h,
-                "Collecting local history in metrics_history.jsonl (needs ≥ 2 samples, every 15 min).",
-            )
-            return
-        vals = m.get(self._trend_metric) or []
-        labels = m.get("labels") or []
-        n = len(vals)
-        left, right, top, bottom = 68, 24, 22, 34
-        pw, ph = max(40, w - left - right), max(40, h - top - bottom)
-        max_v = max(max(vals, default=0.0), 0.0001) * 1.15
-        _draw_grid_and_axes(cr, left, top, pw, ph, max_v, steps=4)
-
-        # Area fill + stroke
-        pts = [
-            (left + (i / float(max(1, n - 1))) * pw, top + ph - (v / max_v) * ph)
-            for i, v in enumerate(vals)
-        ]
-        cr.set_source_rgba(0.0, 0.84, 1.0, 0.16)
-        cr.move_to(pts[0][0], top + ph)
-        for px, py in pts:
-            cr.line_to(px, py)
-        cr.line_to(pts[-1][0], top + ph)
-        cr.close_path()
-        cr.fill()
-
-        cr.set_source_rgba(0.0, 0.84, 1.0, 0.95)
-        cr.set_line_width(2.2)
-        for i, (px, py) in enumerate(pts):
-            if i == 0:
-                cr.move_to(px, py)
-            else:
-                cr.line_to(px, py)
-        cr.stroke()
-
-        cr.select_font_face("Monospace", 0, 0)
-        cr.set_font_size(10)
-        cr.set_source_rgba(0.72, 0.80, 0.88, 0.85)
-        step = max(1, int(math.ceil(n / max(2.0, pw / 96.0))))
-        for i in range(0, n, step):
-            lbl = labels[i]
-            px = pts[i][0] - cr.text_extents(lbl).width / 2.0
-            cr.move_to(max(left, min(px, left + pw - 60)), top + ph + 18)
-            cr.show_text(lbl)
-
-        if hx is not None and left <= hx <= left + pw and top <= hy <= top + ph:
-            idx = max(0, min(n - 1, int(round(((hx - left) / pw) * (n - 1)))))
-            _draw_tooltip(cr, w, h, hx, hy, [
-                f"UTC: {labels[idx]}",
-                f"{self._trend_metric}: {vals[idx]:,.4f}",
             ])

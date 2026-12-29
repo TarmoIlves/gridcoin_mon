@@ -932,14 +932,6 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
                 f"{s.get('connections', 0)} peers  •  {stk_lbl}"
             )
             self.wallet_panel.update(node_snap, s)
-            if self.cfg.get("record_metrics_history", True):
-                from core import analytics
-                threading.Thread(
-                    target=analytics.record_metrics_sample,
-                    args=(node_snap, s),
-                    name="gridcoin-metrics-log",
-                    daemon=True,
-                ).start()
             if self.cfg.get("check_daemon_updates", True):
                 if self._daemon_release_info is None:
                     self._check_daemon_update_async(force=False)

@@ -1,41 +1,68 @@
-"""Unit tests for Stage 2E: Statistics & Analytics engine, metrics_history.jsonl & Unicode charts."""
+"""Unit tests for Stage 2E: On-Chain Statistics & Analytics engine (zero local DB)."""
 
-import os
-import stat
-import tempfile
 import unittest
+from unittest.mock import patch
 
 from core import analytics, coin_control, config_manager
 
 
-class TestAnalyticsEngine(unittest.TestCase):
-    def test_earnings_series_and_stake_frequency(self):
+class TestOnChainAnalyticsEngine(unittest.TestCase):
+    def test_earnings_series_pos_vs_por_from_block_rewards_and_frequency(self):
         now = 1_760_000_000
         txs = [
-            {"time": now - 6 * 86400, "type": "Staked", "category": "generate", "amount": 20.0, "confirmations": 1000, "raw": {"research_subsidy": 10.0}},
-            {"time": now - 4 * 86400, "type": "Staked", "category": "generate", "amount": 15.0, "confirmations": 800, "raw": {}},
-            {"time": now - 2 * 86400, "type": "Staked", "category": "generate", "amount": 25.0, "confirmations": 400, "raw": {}},
+            {
+                "time": now - 6 * 86400,
+                "type": "Staked",
+                "category": "generate",
+                "amount": 35.0,
+                "confirmations": 1000,
+                "blockhash": "h1",
+                "raw": {},
+            },
+            {
+                "time": now - 4 * 86400,
+                "type": "Staked",
+                "category": "generate",
+                "amount": 10.0,
+                "confirmations": 800,
+                "blockhash": "h2",
+                "raw": {},
+            },
+            {
+                "time": now - 2 * 86400,
+                "type": "Staked",
+                "category": "generate",
+                "amount": 25.0,
+                "confirmations": 400,
+                "blockhash": "h3",
+                "raw": {},
+            },
             {"time": now - 1 * 86400, "type": "Orphan", "category": "orphan", "amount": 10.0, "confirmations": -1, "raw": {}},
             {"time": now - 1 * 86400, "type": "Immature", "category": "immature", "amount": 10.0, "confirmations": 2, "raw": {}},
         ]
-        earn = analytics.build_earnings_series(txs, days=7, now_ts=now)
+        block_rewards = {
+            "h1": {"pos": 10.0, "por": 25.0},
+            "h2": {"pos": 10.0, "por": 0.0},
+            "h3": {"pos": 10.0, "por": 15.0},
+        }
+        earn = analytics.build_earnings_series(txs, days=7, block_rewards=block_rewards, now_ts=now)
         self.assertEqual(earn["granularity"], "day")
         self.assertEqual(earn["total_stakes"], 3)
-        self.assertAlmostEqual(earn["total_grc"], 60.0)
-        self.assertAlmostEqual(earn["cumulative_vals"][-1], 60.0)
-        self.assertAlmostEqual(sum(earn["por_vals"]), 10.0)
+        self.assertAlmostEqual(earn["total_grc"], 70.0)
+        self.assertAlmostEqual(earn["total_pos_grc"], 30.0)
+        self.assertAlmostEqual(earn["total_por_grc"], 40.0)
+        self.assertAlmostEqual(earn["cumulative_vals"][-1], 70.0)
 
-        freq = analytics.build_stake_frequency(txs, days=7, expected_time_sec=86400, now_ts=now)
+        freq = analytics.build_stake_frequency(txs, days=7, expected_time_sec=86400, block_rewards=block_rewards, now_ts=now)
         self.assertEqual(freq["total_stakes"], 3)
-        # Gaps between -6d, -4d, -2d are both 2 days (172800s)
         self.assertAlmostEqual(freq["avg_interval_sec"], 172800.0)
         self.assertAlmostEqual(freq["median_interval_sec"], 172800.0)
         self.assertEqual(freq["expected_time_sec"], 86400.0)
 
-    def test_utxo_histogram_mature_vs_immature(self):
+    def test_utxo_histogram_and_staking_health(self):
         utxos = coin_control.normalize_utxos([
             {"txid": "a" * 64, "vout": 0, "amount": 50.0, "confirmations": 700, "spendable": True},
-            {"txid": "b" * 64, "vout": 0, "amount": 60.0, "confirmations": 100, "spendable": True},
+            {"txid": "b" * 64, "vout": 0, "amount": 60.0, "confirmations": 540, "spendable": True},
             {"txid": "c" * 64, "vout": 0, "amount": 2500.0, "confirmations": 900, "spendable": True},
         ])
         hist = analytics.build_utxo_histogram(utxos)
@@ -45,7 +72,122 @@ class TestAnalyticsEngine(unittest.TestCase):
         self.assertAlmostEqual(b_10_100["total_grc"], 110.0)
         self.assertEqual(hist["buckets"][3]["mature_count"], 1)
 
-    def test_network_traffic_rate_and_metrics_ring_log(self):
+        hl = hist["health"]
+        # Mature = 2550 / 2610 = 97.7%
+        self.assertAlmostEqual(hl["mature_pct"], 97.7, places=1)
+        # Immature has 540 conf -> 100 blocks left * 90s = 9000s
+        self.assertEqual(hl["next_mature_sec"], 9000)
+
+    def test_on_chain_trends_and_project_breakdown(self):
+        now = 1_760_000_000
+        # Superblocks returned newest-first by daemon
+        sbs = [
+            {"height": "3002000", "date": "2025-10-08 12:00:00", "active_beacons": 1200, "total_magnitude": 115000.0, "magnitude": 55.5},
+            {"height": "3001000", "date": "2025-10-07 12:00:00", "active_beacons": 1190, "total_magnitude": 114900.0, "magnitude": 52.0},
+            {"height": "3000000", "date": "2025-10-06 12:00:00", "active_beacons": 1185, "total_magnitude": 115000.0, "magnitude": 50.0},
+        ]
+        blk_samples = [
+            {"height": 3000000, "time": now - 2 * 86400, "difficulty": 1.25, "magnitude_unit": 0.25},
+            {"height": 3001000, "time": now - 1 * 86400, "difficulty": 1.40, "magnitude_unit": 0.26},
+            {"height": 3002000, "time": now, "difficulty": 1.35, "magnitude_unit": 0.255},
+        ]
+        trends = analytics.build_chain_trends(sbs, blk_samples, days=30, now_ts=now)
+        self.assertTrue(trends["has_cpid_magnitude"])
+        self.assertEqual(trends["cpid_magnitude"]["values"], [50.0, 52.0, 55.5])
+        self.assertEqual(trends["active_beacons"]["values"], [1185.0, 1190.0, 1200.0])
+        self.assertEqual(trends["difficulty"]["values"], [1.25, 1.40, 1.35])
+        self.assertEqual(trends["magnitude_unit"]["latest"], 0.255)
+
+        proj = analytics.build_project_breakdown(
+            [
+                {"project": "MilkyWay@home", "rac": 50000.0, "magnitude": 30.0},
+                {"project": "Einstein@Home", "rac": 25000.0, "magnitude": 20.0},
+                {"project": "Total", "rac": 75000.0, "magnitude": 50.0},
+            ],
+            magnitude_unit=0.25,
+        )
+        self.assertEqual(len(proj["projects"]), 2)
+        self.assertEqual(proj["projects"][0]["project"], "MilkyWay@home")
+        self.assertAlmostEqual(proj["projects"][0]["share_pct"], 60.0)
+        self.assertAlmostEqual(proj["projects"][0]["est_daily_grc"], 7.5)
+        self.assertAlmostEqual(proj["total_daily_grc"], 12.5)
+
+    def test_fetch_analytics_bundle_mocked_on_chain_rpcs(self):
+        node = config_manager.default_node("Local", "127.0.0.1")
+        now = 1_760_000_000
+        cpid = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
+
+        def _fake_batch(_cfg, calls, timeout=12.0):
+            out = {}
+            for i, (method, params) in enumerate(calls):
+                if method == "listtransactions":
+                    out[i] = ([{
+                        "time": now - 86400,
+                        "category": "generate",
+                        "generated": True,
+                        "amount": 32.5,
+                        "confirmations": 700,
+                        "txid": "t" * 64,
+                        "blockhash": "b1",
+                    }], None)
+                elif method == "listunspent":
+                    out[i] = ([{"txid": "u" * 64, "vout": 0, "amount": 1000.0, "confirmations": 800, "spendable": True}], None)
+                elif method == "getnettotals":
+                    out[i] = ({"totalbytesrecv": 204800, "totalbytessent": 102400}, None)
+                elif method == "getstakinginfo":
+                    out[i] = ({"expectedtime": 43200}, None)
+                elif method == "getblockchaininfo":
+                    out[i] = ({"chain": "main", "blocks": 3500000}, None)
+                elif method == "getmininginfo":
+                    out[i] = ({"CPID": cpid, "current_magnitude": 45.0, "Magnitude Unit": 0.25}, None)
+                elif method == "explainmagnitude":
+                    out[i] = ([{"project": "NFS@Home", "rac": 10000.0, "magnitude": 45.0}], None)
+                elif method == "magnitude":
+                    out[i] = ({
+                        "CPID": cpid,
+                        "Magnitude (Last Superblock)": 45.0,
+                        "Current Magnitude Unit": 0.25,
+                        "Expected Earnings (Daily)": 11.25,
+                        "Lifetime Research Paid": 1234.5,
+                    }, None)
+                elif method == "superblocks":
+                    out[i] = ([
+                        {"height": "3499500", "date": "2025-10-08 12:00:00", "active_beacons": 1100, "magnitude": 45.0},
+                        {"height": "3498500", "date": "2025-10-07 12:00:00", "active_beacons": 1095, "magnitude": 44.0},
+                    ], None)
+                elif method == "getblock":
+                    out[i] = ({
+                        "height": 3499000,
+                        "time": now - 86400,
+                        "mint": 32.5,
+                        "difficulty": 1.8,
+                        "claim": {"block_subsidy": 10.0, "research_subsidy": 22.5, "magnitude": 45.0, "magnitude_unit": 0.25},
+                    }, None)
+                elif method == "getblockbynumber":
+                    h = params[0]
+                    out[i] = ({
+                        "height": h,
+                        "time": now - (3500000 - h) * 90,
+                        "difficulty": 1.5,
+                        "claim": {"magnitude_unit": 0.25},
+                    }, None)
+            return out
+
+        analytics._STAKE_BLOCK_CACHE.clear()
+        analytics._HEIGHT_SAMPLE_CACHE.clear()
+        with patch("core.gridcoin_rpc.rpc_batch", side_effect=_fake_batch):
+            bundle, err = analytics.fetch_analytics_bundle(node, days=7)
+        self.assertEqual(err, "")
+        self.assertIsNotNone(bundle)
+        self.assertIn("b1", bundle["block_rewards"])
+        self.assertAlmostEqual(bundle["block_rewards"]["b1"]["por"], 22.5)
+        self.assertAlmostEqual(bundle["block_rewards"]["b1"]["pos"], 10.0)
+        self.assertEqual(len(bundle["superblocks"]), 2)
+        self.assertGreaterEqual(len(bundle["block_samples"]), 4)
+        self.assertAlmostEqual(bundle["projections"]["expected_daily_grc"], 11.25)
+        self.assertAlmostEqual(bundle["projections"]["lifetime_research_paid"], 1234.5)
+
+    def test_network_traffic_and_unicode_charts(self):
         nkey = "test-traffic-node:15715:main"
         s1 = analytics.record_traffic_sample(nkey, 100_000, 50_000, now_ts=1000.0)
         self.assertEqual(len(s1), 1)
@@ -54,49 +196,6 @@ class TestAnalyticsEngine(unittest.TestCase):
         self.assertAlmostEqual(s2[-1]["rx_kbs"], 1.0, places=2)
         self.assertAlmostEqual(s2[-1]["tx_kbs"], 0.5, places=2)
 
-        node = config_manager.default_node("Local", "127.0.0.1")
-        with tempfile.TemporaryDirectory() as td:
-            mpath = os.path.join(td, "metrics_history.jsonl")
-            analytics._LAST_SAMPLE_TS.clear()
-            ok1 = analytics.record_metrics_sample(
-                node,
-                {"chain": "main", "blocks": 100, "magnitude": 42.5, "pending_reward": 12.0, "difficulty": 1.2, "net_weight": 500000.0},
-                path=mpath,
-                min_interval_sec=900,
-                max_entries=3,
-                now_ts=1_760_000_000,
-            )
-            self.assertTrue(ok1)
-            # Rate-limited within 900s
-            ok_skip = analytics.record_metrics_sample(
-                node,
-                {"chain": "main", "blocks": 101, "magnitude": 43.0},
-                path=mpath,
-                min_interval_sec=900,
-                max_entries=3,
-                now_ts=1_760_000_100,
-            )
-            self.assertFalse(ok_skip)
-
-            # Write 3 more spaced samples -> ring caps at 3
-            for i in range(1, 4):
-                analytics.record_metrics_sample(
-                    node,
-                    {"chain": "main", "blocks": 100 + i, "magnitude": 42.5 + i, "pending_reward": 12.0 + i},
-                    path=mpath,
-                    min_interval_sec=900,
-                    max_entries=3,
-                    now_ts=1_760_000_000 + i * 1000,
-                )
-
-            if os.name == "posix":
-                self.assertEqual(stat.S_IMODE(os.stat(mpath).st_mode), 0o600)
-
-            loaded = analytics.load_metrics_series(node, chain="main", days=30, path=mpath, now_ts=1_760_005_000)
-            self.assertEqual(loaded["count"], 3)
-            self.assertEqual(loaded["magnitude"], [43.5, 44.5, 45.5])
-
-    def test_unicode_sparkline_and_bars_width_bounds(self):
         sp = analytics.render_unicode_sparkline([0, 10, 20, 50, 100, 30], width=20)
         self.assertEqual(len(sp), 6)
         sp_ds = analytics.render_unicode_sparkline(list(range(200)), width=30)

@@ -144,7 +144,6 @@ DEFAULT_CONFIG = {
     "window_maximized": False,
     "check_daemon_updates": True,
     "dismissed_daemon_version": "",
-    "record_metrics_history": True,
     "address_book": [],
     "theme": {
         "preset": "Xed Cobalt",

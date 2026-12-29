@@ -149,9 +149,6 @@ def main():
                 )
                 if snap and not snap.get("online", True):
                     err = snap.get("error") or "Unable to connect"
-                elif snap and snap.get("online") and cfg.get("record_metrics_history", True):
-                    from core import analytics
-                    analytics.record_metrics_sample(n_copy, snap.get("summary") or {})
             except PermissionError as exc:
                 err = str(exc)
                 auth_req = True

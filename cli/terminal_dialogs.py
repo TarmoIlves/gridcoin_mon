@@ -1400,7 +1400,7 @@ def prompt_create_poll(node_cfg, summary=None):
 
 
 def show_statistics_charts(node_cfg, summary=None):
-    """Interactive cooked-mode Unicode Statistics & Analytics Charts viewer (TUI 1:1 parity)."""
+    """Interactive cooked-mode On-Chain Statistics & Analytics viewer (TUI 1:1 parity)."""
     import shutil
     from core import analytics
 
@@ -1411,22 +1411,27 @@ def show_statistics_charts(node_cfg, summary=None):
     tf = "30d"
     view = "1"
     trend_idx = 0
+    trend_auto = False
+    tab5_mode = "projects"  # "projects" | "traffic"
     trend_defs = [
-        ("magnitude", "Magnitude"),
-        ("pending_reward", "Pending Research"),
-        ("difficulty", "Network Difficulty"),
-        ("net_weight", "Net Weight (GRC)"),
+        ("cpid_magnitude", "Your CPID Magnitude (Superblocks)"),
+        ("difficulty", "Network Difficulty (On-Chain)"),
+        ("magnitude_unit", "Magnitude Unit (GRC/Mag/day)"),
+        ("active_beacons", "Active Beacons (Superblocks)"),
     ]
 
-    _clear_screen()
-    print(f"{BOLD}{BRIGHT_CYAN}STATISTICS & ANALYTICS — {node_name}{RESET}{tag}\n")
-    print(f"{GRAY}Fetching transactions, UTXOs & network totals...{RESET}")
-    bundle, err = analytics.fetch_analytics_bundle(node_cfg, tx_limit=1000)
+    def _fetch(cur_tf):
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}ON-CHAIN STATISTICS & ANALYTICS — {node_name}{RESET}{tag}\n")
+        print(f"{GRAY}Querying on-chain blocks, superblocks & wallet stats ({cur_tf.upper()})...{RESET}")
+        return analytics.fetch_analytics_bundle(node_cfg, days=analytics.TIMEFRAME_DAYS.get(cur_tf), tx_limit=2000)
+
+    bundle, err = _fetch(tf)
 
     while True:
         _clear_screen()
         tw = max(76, shutil.get_terminal_size(fallback=(100, 30)).columns - 2)
-        print(f"{BOLD}{BRIGHT_CYAN}STATISTICS & ANALYTICS — {node_name}{RESET}{tag}  {GRAY}[{tf.upper()}]{RESET}\n")
+        print(f"{BOLD}{BRIGHT_CYAN}ON-CHAIN STATISTICS & ANALYTICS — {node_name}{RESET}{tag}  {GRAY}[{tf.upper()}]{RESET}\n")
 
         if err or not bundle:
             print(f"{BRIGHT_RED}Error: {err or 'Unable to fetch analytics.'}{RESET}\n")
@@ -1435,27 +1440,36 @@ def show_statistics_charts(node_cfg, summary=None):
             except (EOFError, KeyboardInterrupt):
                 return
             if cmd == "r":
-                bundle, err = analytics.fetch_analytics_bundle(node_cfg, tx_limit=1000)
+                bundle, err = _fetch(tf)
                 continue
             return
 
         days = analytics.TIMEFRAME_DAYS.get(tf)
         unit = bundle["unit"]
-        chain = bundle["chain"]
+        b_rew = bundle.get("block_rewards") or {}
+        proj = bundle.get("projections") or {}
 
         tabs_bar = "  ".join(
             f"{BOLD}{BRIGHT_CYAN}[{k}:{lbl}]{RESET}" if view == k else f"{GRAY}{k}:{lbl}{RESET}"
-            for k, lbl in (("1", "Earnings"), ("2", "Staking Freq"), ("3", "UTXOs"), ("4", "Net Traffic"), ("5", "Trends"))
+            for k, lbl in (("1", "Earnings"), ("2", "Staking Freq"), ("3", "UTXOs"), ("4", "Chain Trends"), ("5", "Projects/Net"))
         )
         print(tabs_bar)
         print(f"{GRAY}{'─' * min(tw, 96)}{RESET}")
 
         if view == "1":
-            earn = analytics.build_earnings_series(bundle["txs"], days=days)
+            earn = analytics.build_earnings_series(bundle["txs"], days=days, block_rewards=b_rew)
             print(
-                f"Total Earned ({tf.upper()}): {BRIGHT_GREEN}+{earn['total_grc']:,.2f} {unit}{RESET}  |  "
-                f"Stakes: {earn['total_stakes']}  |  Avg/day: +{earn['avg_per_day']:,.2f} {unit}"
+                f"Total ({tf.upper()}): {BRIGHT_GREEN}+{earn['total_grc']:,.2f} {unit}{RESET} "
+                f"(PoS: {BRIGHT_CYAN}+{earn['total_pos_grc']:,.2f}{RESET} | "
+                f"POR: {BRIGHT_YELLOW}+{earn['total_por_grc']:,.2f}{RESET})  |  "
+                f"Stakes: {earn['total_stakes']}  |  Avg/d: +{earn['avg_per_day']:,.2f}"
             )
+            if proj.get("is_cruncher"):
+                lt_s = f"  |  Lifetime POR: {proj['lifetime_research_paid']:,.1f} {unit}" if proj.get("lifetime_research_paid", 0) > 0 else ""
+                print(
+                    f"Est. POR: {BRIGHT_YELLOW}+{proj['expected_daily_grc']:,.2f} {unit}/d{RESET} "
+                    f"(+{proj['expected_monthly_grc']:,.1f}/mo){lt_s}"
+                )
             if earn["cumulative_vals"]:
                 sp = analytics.render_unicode_sparkline(earn["cumulative_vals"], width=min(54, tw - 22))
                 print(f"Cumulative Curve: {BRIGHT_CYAN}{sp}{RESET}\n")
@@ -1463,60 +1477,98 @@ def show_statistics_charts(node_cfg, summary=None):
                 print(ln)
 
         elif view == "2":
-            freq = analytics.build_stake_frequency(bundle["txs"], days=days, expected_time_sec=bundle.get("expected_time"))
+            freq = analytics.build_stake_frequency(
+                bundle["txs"], days=days, expected_time_sec=bundle.get("expected_time"), block_rewards=b_rew
+            )
             print(
                 f"Stakes ({tf.upper()}): {BRIGHT_GREEN}{freq['total_stakes']}{RESET}  |  "
-                f"Actual Avg: {BRIGHT_CYAN}{freq['avg_interval_str']}{RESET}  |  "
-                f"Median: {freq['median_interval_str']}  |  "
-                f"Daemon Est: {BRIGHT_YELLOW}{freq['expected_time_str']}{RESET}\n"
+                f"Avg: {BRIGHT_CYAN}{freq['avg_interval_str']}{RESET}  |  "
+                f"Med: {freq['median_interval_str']}  |  "
+                f"Min/Max: {freq['min_interval_str']}/{freq['max_interval_str']}  |  "
+                f"Est: {BRIGHT_YELLOW}{freq['expected_time_str']}{RESET}\n"
             )
             for ln in analytics.render_unicode_bars(freq["labels"], freq["counts"], max_width=min(tw, 96), unit="stk", max_rows=14):
                 print(ln)
 
         elif view == "3":
-            uh = analytics.build_utxo_histogram(bundle["utxos"])
+            uh = analytics.build_utxo_histogram(bundle["utxos"], staking_info=bundle.get("staking_info"))
             us = uh["summary"]
+            hl = uh["health"]
             print(
                 f"UTXOs: {us['total_count']} ({us['total_grc']:,.2f} {unit})  |  "
-                f"{BRIGHT_GREEN}Mature >16h: {us['mature_count']} ({us['mature_grc']:,.2f}){RESET}  |  "
-                f"{BRIGHT_YELLOW}Immature: {us['immature_count']} ({us['immature_grc']:,.2f}){RESET}\n"
+                f"{BRIGHT_GREEN}Active >16h: {hl['mature_pct']:.1f}% ({us['mature_count']}){RESET}  |  "
+                f"{BRIGHT_YELLOW}Cooldown: {hl['immature_pct']:.1f}% (Next: {hl['next_mature_str']}){RESET}"
             )
+            print(f"Avg UTXO: {hl['avg_utxo_grc']:,.1f} {unit}  |  Health: {BRIGHT_CYAN}{hl['health_note']}{RESET}\n")
             labels = [b["label"] for b in uh["buckets"]]
             counts = [b["total_count"] for b in uh["buckets"]]
             for b, ln in zip(uh["buckets"], analytics.render_unicode_bars(labels, counts, max_width=min(tw, 92), unit="utxo", max_rows=6)):
                 print(f"{ln}  {GRAY}({b['mature_count']}m/{b['immature_count']}i, {b['total_grc']:,.0f} {unit}){RESET}")
 
         elif view == "4":
-            tr = bundle.get("traffic") or []
-            last = tr[-1] if tr else {"rx_kbs": 0.0, "tx_kbs": 0.0}
-            print(
-                f"Total Recv: {BRIGHT_CYAN}{gridcoin_rpc.fmt_bytes(bundle['bytes_recv'])}{RESET}  |  "
-                f"Total Sent: {BRIGHT_YELLOW}{gridcoin_rpc.fmt_bytes(bundle['bytes_sent'])}{RESET}"
+            trends = analytics.build_chain_trends(
+                bundle.get("superblocks") or [],
+                bundle.get("block_samples") or [],
+                days=days,
             )
-            print(f"Latest Rate: RX {last['rx_kbs']:.2f} KB/s  |  TX {last['tx_kbs']:.2f} KB/s  (press [r] to sample again)\n")
-            if len(tr) >= 2:
-                rx_sp = analytics.render_unicode_sparkline([s["rx_kbs"] for s in tr], width=min(54, tw - 18))
-                tx_sp = analytics.render_unicode_sparkline([s["tx_kbs"] for s in tr], width=min(54, tw - 18))
-                print(f"  RX KB/s : {BRIGHT_CYAN}{rx_sp}{RESET}")
-                print(f"  TX KB/s : {BRIGHT_YELLOW}{tx_sp}{RESET}")
-            else:
-                print(f"  {GRAY}Press [r] after a few seconds to record a second sample and plot KB/s throughput.{RESET}")
-
-        elif view == "5":
-            m = analytics.load_metrics_series(node_cfg, chain=chain, days=days)
+            if not trend_auto:
+                trend_auto = True
+                if not trends.get("has_cpid_magnitude"):
+                    trend_idx = 1  # Default to Network Difficulty for Investor wallets
             tkey, tlbl = trend_defs[trend_idx]
-            print(f"Metric: {BOLD}{tlbl}{RESET}  |  Samples ({tf.upper()}): {m['count']}  {GRAY}(press [m] to cycle metric){RESET}\n")
-            if m["count"] < 2:
-                print(f"  {GRAY}Collecting local history in metrics_history.jsonl (needs >= 2 samples, every 15 min).{RESET}")
+            ser = trends.get(tkey) or {}
+            print(f"On-Chain Metric: {BOLD}{tlbl}{RESET}  |  Samples ({tf.upper()}): {ser.get('count', 0)}  {GRAY}([m] cycle metric){RESET}\n")
+            if ser.get("count", 0) < 2:
+                if tkey == "cpid_magnitude":
+                    print(f"  {GRAY}No CPID magnitude found in recent superblocks (Investor mode or inactive beacon). Press [m] for Network Difficulty.{RESET}")
+                else:
+                    print(f"  {GRAY}Not enough on-chain samples available for this timeframe.{RESET}")
             else:
-                vals = m.get(tkey) or []
+                vals = ser["values"]
                 sp = analytics.render_unicode_sparkline(vals, width=min(60, tw - 14))
-                print(f"  Trend: {BRIGHT_CYAN}{sp}{RESET}")
-                print(f"  Min: {min(vals):,.4f}  |  Max: {max(vals):,.4f}  |  Latest: {vals[-1]:,.4f}\n")
-                for ln in analytics.render_unicode_bars(m["labels"], vals, max_width=min(tw, 96), max_rows=10):
+                print(f"  Trend  : {BRIGHT_CYAN}{sp}{RESET}")
+                print(f"  Latest : {ser['latest']:,.4f}  |  Avg: {ser['avg']:,.4f}  |  Min: {ser['min']:,.4f}  |  Max: {ser['max']:,.4f}\n")
+                for ln in analytics.render_unicode_bars(ser["labels"], vals, max_width=min(tw, 96), max_rows=10):
                     print(ln)
 
-        print(f"\n{GRAY}[1-5] Chart  [7]7d [3]30d [9]90d [a]All  [m]Metric  [r]Refresh  [Enter/q]Return{RESET}")
+        elif view == "5":
+            if tab5_mode == "projects":
+                pd = analytics.build_project_breakdown(
+                    bundle.get("explain_magnitude") or [],
+                    magnitude_unit=proj.get("magnitude_unit", 0.0),
+                )
+                projs = pd["projects"]
+                print(
+                    f"Mode: {BOLD}BOINC Projects{RESET}  {GRAY}([v] switch to Net Traffic){RESET}  |  "
+                    f"Total Mag: {BRIGHT_CYAN}{pd['total_magnitude']:,.2f}{RESET}  |  "
+                    f"Est. POR: {BRIGHT_GREEN}+{pd['total_daily_grc']:,.2f} {unit}/d{RESET} (+{pd['total_monthly_grc']:,.1f}/mo)\n"
+                )
+                if not projs:
+                    print(f"  {GRAY}No active BOINC project magnitude reported by daemon (`explainmagnitude`). Press [v] for Net Traffic.{RESET}")
+                else:
+                    shown = projs[:12]
+                    labels = [p["project"] for p in shown]
+                    mags = [p["magnitude"] for p in shown]
+                    for p, ln in zip(shown, analytics.render_unicode_bars(labels, mags, max_width=min(tw, 80), unit="Mag", max_rows=12)):
+                        print(f"{ln}  {GRAY}({p['share_pct']:.0f}%, +{p['est_daily_grc']:.2f} {unit}/d){RESET}")
+            else:
+                tr = bundle.get("traffic") or []
+                last = tr[-1] if tr else {"rx_kbs": 0.0, "tx_kbs": 0.0}
+                print(
+                    f"Mode: {BOLD}Live Net Traffic{RESET}  {GRAY}([v] switch to Projects){RESET}  |  "
+                    f"Recv: {BRIGHT_CYAN}{gridcoin_rpc.fmt_bytes(bundle['bytes_recv'])}{RESET}  |  "
+                    f"Sent: {BRIGHT_YELLOW}{gridcoin_rpc.fmt_bytes(bundle['bytes_sent'])}{RESET}"
+                )
+                print(f"Latest Rate: RX {last['rx_kbs']:.2f} KB/s  |  TX {last['tx_kbs']:.2f} KB/s  (press [r] to sample again)\n")
+                if len(tr) >= 2:
+                    rx_sp = analytics.render_unicode_sparkline([s["rx_kbs"] for s in tr], width=min(54, tw - 18))
+                    tx_sp = analytics.render_unicode_sparkline([s["tx_kbs"] for s in tr], width=min(54, tw - 18))
+                    print(f"  RX KB/s : {BRIGHT_CYAN}{rx_sp}{RESET}")
+                    print(f"  TX KB/s : {BRIGHT_YELLOW}{tx_sp}{RESET}")
+                else:
+                    print(f"  {GRAY}Press [r] after a few seconds to record a second sample and plot KB/s throughput.{RESET}")
+
+        print(f"\n{GRAY}[1-5] Chart  [7]7d [3]30d [9]90d [a]All  [m]Metric  [v]Proj/Net  [r]Refresh  [Enter/q]Return{RESET}")
         try:
             cmd = input("> ").strip().lower()
         except (EOFError, KeyboardInterrupt):
@@ -1525,15 +1577,14 @@ def show_statistics_charts(node_cfg, summary=None):
             return
         if cmd in ("1", "2", "3", "4", "5"):
             view = cmd
-        elif cmd == "7":
-            tf = "7d"
-        elif cmd == "3":
-            tf = "30d"
-        elif cmd == "9":
-            tf = "90d"
-        elif cmd == "a":
-            tf = "all"
+        elif cmd in ("7", "3", "9", "a"):
+            new_tf = {"7": "7d", "3": "30d", "9": "90d", "a": "all"}[cmd]
+            if new_tf != tf:
+                tf = new_tf
+                bundle, err = _fetch(tf)
         elif cmd == "m":
             trend_idx = (trend_idx + 1) % len(trend_defs)
+        elif cmd == "v":
+            tab5_mode = "traffic" if tab5_mode == "projects" else "projects"
         elif cmd == "r":
-            bundle, err = analytics.fetch_analytics_bundle(node_cfg, tx_limit=1000)
+            bundle, err = _fetch(tf)

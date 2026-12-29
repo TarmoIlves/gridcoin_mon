@@ -160,6 +160,17 @@ def build_css(
         background-color: shade({bg_hex}, 1.38);
         border-color: {accent_hex};
     }}
+    button:checked, button.toggle:checked {{
+        background-color: alpha({accent_hex}, 0.28);
+        background-image: none;
+        color: {accent_hex};
+        border-color: {accent_hex};
+        font-weight: bold;
+    }}
+    button:checked:hover, button.toggle:checked:hover {{
+        background-color: alpha({accent_hex}, 0.38);
+        border-color: {accent_hex};
+    }}
     button.suggested-action {{
         background-color: alpha({accent_hex}, 0.25);
         color: {accent_hex};
