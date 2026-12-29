@@ -34,6 +34,7 @@ from cli.terminal_dialogs import (
     show_detail_inspector,
     show_help_view,
     show_sidestakes,
+    show_statistics_charts,
 )
 from cli.terminal_views import TABS, build_dashboard
 from core import config_manager, daemon_update, gridcoin_rpc, ssh_remote, ssh_tunnel
@@ -148,6 +149,9 @@ def main():
                 )
                 if snap and not snap.get("online", True):
                     err = snap.get("error") or "Unable to connect"
+                elif snap and snap.get("online") and cfg.get("record_metrics_history", True):
+                    from core import analytics
+                    analytics.record_metrics_sample(n_copy, snap.get("summary") or {})
             except PermissionError as exc:
                 err = str(exc)
                 auth_req = True
@@ -412,6 +416,12 @@ def main():
                 if msg:
                     toast, toast_until = msg[:40], time.monotonic() + 3.0
                     trigger_poll()
+            elif action == "STATISTICS":
+                node, _ = active_node()
+                term.leave()
+                show_statistics_charts(node, (snap or {}).get("summary", {}))
+                term.enter()
+                last_frame = ""
             elif action == "WALLET_BEACON":
                 node, _ = active_node()
                 term.leave()

@@ -169,7 +169,8 @@ def _render_wallet_section(node_cfg, snap, err_msg, auth_required, inner, pal):
         f"{BOLD}{CYAN}[ B: Beacon ]{RESET} "
         f"{BOLD}{CYAN}[ K: Backup ]{RESET} "
         f"{BOLD}{CYAN}[ >: RPC ]{RESET} "
-        f"{BOLD}{CYAN}[ i: Daemon ]{RESET}"
+        f"{BOLD}{CYAN}[ i: Daemon ]{RESET} "
+        f"{BOLD}{CYAN}[ G: Charts ]{RESET}"
     )
     out.append(truncate_ansi(act_bar, inner))
     return out

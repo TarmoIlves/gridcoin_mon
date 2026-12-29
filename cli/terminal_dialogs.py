@@ -1397,3 +1397,143 @@ def prompt_create_poll(node_cfg, summary=None):
     except (EOFError, KeyboardInterrupt):
         pass
     return "Poll created" if ok else ""
+
+
+def show_statistics_charts(node_cfg, summary=None):
+    """Interactive cooked-mode Unicode Statistics & Analytics Charts viewer (TUI 1:1 parity)."""
+    import shutil
+    from core import analytics
+
+    node_name = (node_cfg or {}).get("name") or (node_cfg or {}).get("host") or "Node"
+    is_test = bool((summary or {}).get("is_testnet")) or (node_cfg or {}).get("network") == "testnet"
+    tag = f" {BRIGHT_YELLOW}[TESTNET]{RESET}" if is_test else ""
+
+    tf = "30d"
+    view = "1"
+    trend_idx = 0
+    trend_defs = [
+        ("magnitude", "Magnitude"),
+        ("pending_reward", "Pending Research"),
+        ("difficulty", "Network Difficulty"),
+        ("net_weight", "Net Weight (GRC)"),
+    ]
+
+    _clear_screen()
+    print(f"{BOLD}{BRIGHT_CYAN}STATISTICS & ANALYTICS — {node_name}{RESET}{tag}\n")
+    print(f"{GRAY}Fetching transactions, UTXOs & network totals...{RESET}")
+    bundle, err = analytics.fetch_analytics_bundle(node_cfg, tx_limit=1000)
+
+    while True:
+        _clear_screen()
+        tw = max(76, shutil.get_terminal_size(fallback=(100, 30)).columns - 2)
+        print(f"{BOLD}{BRIGHT_CYAN}STATISTICS & ANALYTICS — {node_name}{RESET}{tag}  {GRAY}[{tf.upper()}]{RESET}\n")
+
+        if err or not bundle:
+            print(f"{BRIGHT_RED}Error: {err or 'Unable to fetch analytics.'}{RESET}\n")
+            try:
+                cmd = input("[r] Retry  |  [Enter] Return: ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                return
+            if cmd == "r":
+                bundle, err = analytics.fetch_analytics_bundle(node_cfg, tx_limit=1000)
+                continue
+            return
+
+        days = analytics.TIMEFRAME_DAYS.get(tf)
+        unit = bundle["unit"]
+        chain = bundle["chain"]
+
+        tabs_bar = "  ".join(
+            f"{BOLD}{BRIGHT_CYAN}[{k}:{lbl}]{RESET}" if view == k else f"{GRAY}{k}:{lbl}{RESET}"
+            for k, lbl in (("1", "Earnings"), ("2", "Staking Freq"), ("3", "UTXOs"), ("4", "Net Traffic"), ("5", "Trends"))
+        )
+        print(tabs_bar)
+        print(f"{GRAY}{'─' * min(tw, 96)}{RESET}")
+
+        if view == "1":
+            earn = analytics.build_earnings_series(bundle["txs"], days=days)
+            print(
+                f"Total Earned ({tf.upper()}): {BRIGHT_GREEN}+{earn['total_grc']:,.2f} {unit}{RESET}  |  "
+                f"Stakes: {earn['total_stakes']}  |  Avg/day: +{earn['avg_per_day']:,.2f} {unit}"
+            )
+            if earn["cumulative_vals"]:
+                sp = analytics.render_unicode_sparkline(earn["cumulative_vals"], width=min(54, tw - 22))
+                print(f"Cumulative Curve: {BRIGHT_CYAN}{sp}{RESET}\n")
+            for ln in analytics.render_unicode_bars(earn["labels"], earn["total_vals"], max_width=min(tw, 96), unit=unit, max_rows=14):
+                print(ln)
+
+        elif view == "2":
+            freq = analytics.build_stake_frequency(bundle["txs"], days=days, expected_time_sec=bundle.get("expected_time"))
+            print(
+                f"Stakes ({tf.upper()}): {BRIGHT_GREEN}{freq['total_stakes']}{RESET}  |  "
+                f"Actual Avg: {BRIGHT_CYAN}{freq['avg_interval_str']}{RESET}  |  "
+                f"Median: {freq['median_interval_str']}  |  "
+                f"Daemon Est: {BRIGHT_YELLOW}{freq['expected_time_str']}{RESET}\n"
+            )
+            for ln in analytics.render_unicode_bars(freq["labels"], freq["counts"], max_width=min(tw, 96), unit="stk", max_rows=14):
+                print(ln)
+
+        elif view == "3":
+            uh = analytics.build_utxo_histogram(bundle["utxos"])
+            us = uh["summary"]
+            print(
+                f"UTXOs: {us['total_count']} ({us['total_grc']:,.2f} {unit})  |  "
+                f"{BRIGHT_GREEN}Mature >16h: {us['mature_count']} ({us['mature_grc']:,.2f}){RESET}  |  "
+                f"{BRIGHT_YELLOW}Immature: {us['immature_count']} ({us['immature_grc']:,.2f}){RESET}\n"
+            )
+            labels = [b["label"] for b in uh["buckets"]]
+            counts = [b["total_count"] for b in uh["buckets"]]
+            for b, ln in zip(uh["buckets"], analytics.render_unicode_bars(labels, counts, max_width=min(tw, 92), unit="utxo", max_rows=6)):
+                print(f"{ln}  {GRAY}({b['mature_count']}m/{b['immature_count']}i, {b['total_grc']:,.0f} {unit}){RESET}")
+
+        elif view == "4":
+            tr = bundle.get("traffic") or []
+            last = tr[-1] if tr else {"rx_kbs": 0.0, "tx_kbs": 0.0}
+            print(
+                f"Total Recv: {BRIGHT_CYAN}{gridcoin_rpc.fmt_bytes(bundle['bytes_recv'])}{RESET}  |  "
+                f"Total Sent: {BRIGHT_YELLOW}{gridcoin_rpc.fmt_bytes(bundle['bytes_sent'])}{RESET}"
+            )
+            print(f"Latest Rate: RX {last['rx_kbs']:.2f} KB/s  |  TX {last['tx_kbs']:.2f} KB/s  (press [r] to sample again)\n")
+            if len(tr) >= 2:
+                rx_sp = analytics.render_unicode_sparkline([s["rx_kbs"] for s in tr], width=min(54, tw - 18))
+                tx_sp = analytics.render_unicode_sparkline([s["tx_kbs"] for s in tr], width=min(54, tw - 18))
+                print(f"  RX KB/s : {BRIGHT_CYAN}{rx_sp}{RESET}")
+                print(f"  TX KB/s : {BRIGHT_YELLOW}{tx_sp}{RESET}")
+            else:
+                print(f"  {GRAY}Press [r] after a few seconds to record a second sample and plot KB/s throughput.{RESET}")
+
+        elif view == "5":
+            m = analytics.load_metrics_series(node_cfg, chain=chain, days=days)
+            tkey, tlbl = trend_defs[trend_idx]
+            print(f"Metric: {BOLD}{tlbl}{RESET}  |  Samples ({tf.upper()}): {m['count']}  {GRAY}(press [m] to cycle metric){RESET}\n")
+            if m["count"] < 2:
+                print(f"  {GRAY}Collecting local history in metrics_history.jsonl (needs >= 2 samples, every 15 min).{RESET}")
+            else:
+                vals = m.get(tkey) or []
+                sp = analytics.render_unicode_sparkline(vals, width=min(60, tw - 14))
+                print(f"  Trend: {BRIGHT_CYAN}{sp}{RESET}")
+                print(f"  Min: {min(vals):,.4f}  |  Max: {max(vals):,.4f}  |  Latest: {vals[-1]:,.4f}\n")
+                for ln in analytics.render_unicode_bars(m["labels"], vals, max_width=min(tw, 96), max_rows=10):
+                    print(ln)
+
+        print(f"\n{GRAY}[1-5] Chart  [7]7d [3]30d [9]90d [a]All  [m]Metric  [r]Refresh  [Enter/q]Return{RESET}")
+        try:
+            cmd = input("> ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return
+        if not cmd or cmd == "q":
+            return
+        if cmd in ("1", "2", "3", "4", "5"):
+            view = cmd
+        elif cmd == "7":
+            tf = "7d"
+        elif cmd == "3":
+            tf = "30d"
+        elif cmd == "9":
+            tf = "90d"
+        elif cmd == "a":
+            tf = "all"
+        elif cmd == "m":
+            trend_idx = (trend_idx + 1) % len(trend_defs)
+        elif cmd == "r":
+            bundle, err = analytics.fetch_analytics_bundle(node_cfg, tx_limit=1000)

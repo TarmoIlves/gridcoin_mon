@@ -183,6 +183,8 @@ def read_key(timeout=0.15):
         "a": "PEER_ADD",
         "A": "ADDRESS_BOOK",
         "C": "UTXO_HEALTH",
+        "G": "STATISTICS",
+        "g": "STATISTICS",
         "N": "CREATE_POLL",
         "P": "WALLET_SECURITY",
         "Y": "SIGN_VERIFY",

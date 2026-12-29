@@ -167,6 +167,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         add_item(col_left, "🔑 Unlock SSH Auth", lambda *_: self._prompt_ssh_secret())
 
         add_hdr(col_right, "TOOLS & DIAGNOSTICS")
+        add_item(col_right, "📈 Statistics & Charts (G)", lambda *_: self._open_statistics(), "Earnings, Staking Frequency, UTXO Histogram, Net Traffic & Node Trends")
         add_item(col_right, "⌨ RPC Console (>)", lambda *_: self._open_rpc_console(), "Run JSON-RPC commands safely with redacted history")
         add_item(col_right, "ℹ Daemon Info & Updates (i)", lambda *_: self._open_daemon_info(), "Inspect gridcoinresearchd version, clock quorum, sync & official release status")
         add_item(col_right, "⚡ MRC Reward Claim (M)", lambda *_: self._open_mrc_dialog(), "Check MRC eligibility & submit Manual Reward Claim")
@@ -438,6 +439,9 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         if not ctrl_mod and keyval == Gdk.KEY_N:
             self._open_create_poll()
             return True
+        if not ctrl_mod and keyval in (Gdk.KEY_g, Gdk.KEY_G):
+            self._open_statistics()
+            return True
         if not ctrl_mod and keyval == Gdk.KEY_greater:
             self._open_rpc_console()
             return True
@@ -482,7 +486,9 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         AboutDialog(self).present()
 
     def _on_wallet_quick_action(self, action):
-        if action == "daemon_info":
+        if action == "charts":
+            self._open_statistics()
+        elif action == "daemon_info":
             self._open_daemon_info()
         elif action == "unlock":
             self._open_wallet_unlock()
@@ -643,6 +649,11 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         CreatePollDialog(
             self, node, summary=self._last_summary, on_created=self._on_wallet_action_done
         ).present()
+
+    def _open_statistics(self, *_):
+        from gui.gtk_charts import StatisticsDialog
+        node, _ = self._active_node()
+        StatisticsDialog(self, node, summary=self._last_summary).present()
 
     def _open_beacon(self, *_):
         from gui.gtk_wallet_dialogs import BeaconDialog
@@ -921,6 +932,14 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
                 f"{s.get('connections', 0)} peers  •  {stk_lbl}"
             )
             self.wallet_panel.update(node_snap, s)
+            if self.cfg.get("record_metrics_history", True):
+                from core import analytics
+                threading.Thread(
+                    target=analytics.record_metrics_sample,
+                    args=(node_snap, s),
+                    name="gridcoin-metrics-log",
+                    daemon=True,
+                ).start()
             if self.cfg.get("check_daemon_updates", True):
                 if self._daemon_release_info is None:
                     self._check_daemon_update_async(force=False)

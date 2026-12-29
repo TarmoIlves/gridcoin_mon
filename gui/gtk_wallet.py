@@ -37,6 +37,11 @@ class WalletSummaryPanel(Gtk.Box):
         self.lbl_client = Gtk.Label(label="", xalign=1, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         self.lbl_client.add_css_class("muted")
 
+        self.btn_charts = Gtk.Button(label="📈 Charts", visible=False)
+        self.btn_charts.add_css_class("mini-btn")
+        self.btn_charts.set_tooltip_text("Statistics & Analytics Charts (G)")
+        self.btn_charts.connect("clicked", lambda *_: self._fire("charts"))
+
         self.btn_daemon_info = Gtk.Button(label="ℹ Daemon", visible=False)
         self.btn_daemon_info.add_css_class("mini-btn")
         self.btn_daemon_info.set_tooltip_text("Backend Daemon Info & Update Status (i)")
@@ -73,7 +78,7 @@ class WalletSummaryPanel(Gtk.Box):
         self.btn_ssh_auth.connect("clicked", lambda *_: self._on_unlock_ssh() if self._on_unlock_ssh else None)
         for w in (
             lbl_title, self.lbl_transport, self.lbl_testnet, self.lbl_client,
-            self.btn_daemon_info, self.btn_lock_toggle, self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup,
+            self.btn_daemon_info, self.btn_lock_toggle, self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup, self.btn_charts,
             self.btn_ssh_auth,
         ):
             hdr.append(w)
@@ -166,7 +171,7 @@ class WalletSummaryPanel(Gtk.Box):
         self.lbl_client.set_text("Offline")
         self.lbl_error.set_text(f"Connection issue: {error_msg}")
         self.lbl_error.set_visible(True)
-        for b in (self.btn_daemon_info, self.btn_lock_toggle, self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup):
+        for b in (self.btn_charts, self.btn_daemon_info, self.btn_lock_toggle, self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup):
             b.set_visible(False)
         self.btn_ssh_auth.set_visible(bool(auth_required))
         self.sync_bar.set_visible(False)
@@ -182,7 +187,7 @@ class WalletSummaryPanel(Gtk.Box):
         lock_state = summary.get("lock_state", "locked")
         self.btn_lock_toggle.set_visible(lock_state != "unencrypted")
         self.btn_lock_toggle.set_label("🔒 Lock" if lock_state in ("staking", "unlocked") else "🔓 Unlock")
-        for b in (self.btn_daemon_info, self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup):
+        for b in (self.btn_charts, self.btn_daemon_info, self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup):
             b.set_visible(True)
         warn = (summary.get("warnings") or "").strip()
         if warn:

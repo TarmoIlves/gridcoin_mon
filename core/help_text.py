@@ -26,6 +26,7 @@ SHORTCUT_SECTIONS = [
         ("K / Menu → Backup Wallet", "Trigger server-side backupwallet (wallet.dat & config)"),
     ]),
     ("Tools & Diagnostics", [
+        ("G / Menu → Statistics & Charts", "Earnings, Staking Freq, UTXO Histogram, Net Traffic & Node Trends"),
         ("> / Menu → RPC Console", "Interactive JSON-RPC console with redacted secret history"),
         ("i / Menu → Daemon Info", "Backend gridcoinresearchd version, clock quorum, sync & update check"),
         ("W / Menu → Stop Daemon", "Gracefully stop gridcoinresearchd (requires STOP confirmation)"),
