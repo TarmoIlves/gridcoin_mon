@@ -328,21 +328,27 @@ class PollVoteDialog(Gtk.Window):
 
 
 class PollsPanel(Gtk.Box):
-    """Tab 5: Active / Finished Gridcoin Network Polls with inline Vote & Inspect buttons."""
+    """Tab 5: Active / Finished Gridcoin Network Polls with inline Vote, Create & Inspect buttons."""
 
-    def __init__(self, on_vote=None, on_inspect=None, on_filter_changed=None):
+    def __init__(self, on_vote=None, on_inspect=None, on_filter_changed=None, on_create=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
         self._on_vote = on_vote
         self._on_inspect = on_inspect
         self._on_filter_changed = on_filter_changed
+        self._on_create = on_create
 
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.chk_finished = Gtk.CheckButton(label="Include Finished Polls")
         self.chk_finished.connect("toggled", self._on_toggle)
         self.lbl_count = Gtk.Label(label="", xalign=1, hexpand=True)
         self.lbl_count.add_css_class("muted")
+        btn_new = Gtk.Button(label="➕ Create Poll")
+        btn_new.add_css_class("mini-btn")
+        btn_new.set_tooltip_text("Create a new Gridcoin network poll via `addpoll` (N)")
+        btn_new.connect("clicked", lambda *_: self._on_create() if self._on_create else None)
         bar.append(self.chk_finished)
         bar.append(self.lbl_count)
+        bar.append(btn_new)
         self.append(bar)
 
         self._columns = [

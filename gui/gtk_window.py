@@ -149,6 +149,8 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         add_item(col_left, "🔓 Lock / Unlock Wallet (U)", lambda *_: self._open_wallet_unlock())
         add_item(col_left, "⬇ Receive & QR Codes (R)", lambda *_: self._open_receive())
         add_item(col_left, "⬆ Send GRC (S)", lambda *_: self._open_send())
+        add_item(col_left, "📤 Send Many / Coin Control", lambda *_: self._open_advanced_send())
+        add_item(col_left, "🪙 UTXO Health & Consolidate (C)", lambda *_: self._open_utxo_health())
         add_item(col_left, "📒 Address Book (A)", lambda *_: self._open_address_book())
         add_item(col_left, "🔐 Encrypt / Passphrase (P)", lambda *_: self._open_wallet_security())
         add_item(col_left, "✍ Sign / Verify Message (Y)", lambda *_: self._open_sign_verify())
@@ -169,6 +171,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         add_item(col_right, "ℹ Daemon Info & Updates (i)", lambda *_: self._open_daemon_info(), "Inspect gridcoinresearchd version, clock quorum, sync & official release status")
         add_item(col_right, "⚡ MRC Reward Claim (M)", lambda *_: self._open_mrc_dialog(), "Check MRC eligibility & submit Manual Reward Claim")
         add_item(col_right, "⇄ Side-Staking Splits", lambda *_: self._open_sidestakes_dialog(), "Inspect active local & mandatory sidestakes")
+        add_item(col_right, "🗳 Create Poll (N)", lambda *_: self._open_create_poll(), "Create a new Gridcoin network poll (addpoll)")
         add_item(col_right, "🌐 Manage Peers & Bans", lambda *_: self._open_peer_manage(), "Add/connect peers or manage banned IPs")
         add_item(col_right, "⏻ Stop Daemon (W)", lambda *_: self._open_stop_daemon(), "Gracefully stop gridcoinresearchd (requires STOP confirmation)")
         col_right.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
@@ -248,6 +251,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             on_vote=self._open_poll_vote,
             on_inspect=self._inspect_poll,
             on_filter_changed=lambda *_: self._poll_async(force=True),
+            on_create=self._open_create_poll,
         )
 
         self.stack.add_titled(self.blocks_panel, "blocks", "Recent Blocks")
@@ -427,6 +431,12 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             return True
         if not ctrl_mod and keyval == Gdk.KEY_Y:
             self._open_sign_verify()
+            return True
+        if not ctrl_mod and keyval == Gdk.KEY_C:
+            self._open_utxo_health()
+            return True
+        if not ctrl_mod and keyval == Gdk.KEY_N:
+            self._open_create_poll()
             return True
         if not ctrl_mod and keyval == Gdk.KEY_greater:
             self._open_rpc_console()
@@ -612,6 +622,27 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         from gui.gtk_security_dialogs import SignVerifyDialog
         node, _ = self._active_node()
         SignVerifyDialog(self, node, summary=self._last_summary, on_toast=self._show_toast).present()
+
+    def _open_utxo_health(self, *_):
+        from gui.gtk_coin_dialogs import UtxoHealthDialog
+        node, _ = self._active_node()
+        UtxoHealthDialog(
+            self, node, summary=self._last_summary, cfg=self.cfg, on_done=self._on_wallet_action_done
+        ).present()
+
+    def _open_advanced_send(self, *_):
+        from gui.gtk_coin_dialogs import AdvancedSendDialog
+        node, _ = self._active_node()
+        AdvancedSendDialog(
+            self, node, summary=self._last_summary, cfg=self.cfg, on_sent=self._on_wallet_action_done
+        ).present()
+
+    def _open_create_poll(self, *_):
+        from gui.gtk_coin_dialogs import CreatePollDialog
+        node, _ = self._active_node()
+        CreatePollDialog(
+            self, node, summary=self._last_summary, on_created=self._on_wallet_action_done
+        ).present()
 
     def _open_beacon(self, *_):
         from gui.gtk_wallet_dialogs import BeaconDialog

@@ -14,6 +14,7 @@ from cli.terminal_dialogs import (
     prompt_backup_wallet,
     prompt_banned_peers,
     prompt_beacon_status,
+    prompt_create_poll,
     prompt_export_transactions,
     prompt_log_search,
     prompt_mrc_claim,
@@ -26,6 +27,7 @@ from cli.terminal_dialogs import (
     prompt_sign_verify,
     prompt_ssh_secret,
     prompt_stop_daemon,
+    prompt_utxo_health,
     prompt_wallet_security,
     prompt_wallet_unlock,
     show_daemon_info,
@@ -392,6 +394,24 @@ def main():
                 last_frame = ""
                 if msg:
                     toast, toast_until = msg[:40], time.monotonic() + 3.0
+            elif action == "UTXO_HEALTH":
+                node, _ = active_node()
+                term.leave()
+                msg = prompt_utxo_health(node, (snap or {}).get("summary", {}), cfg=cfg)
+                term.enter()
+                last_frame = ""
+                if msg:
+                    toast, toast_until = msg[:40], time.monotonic() + 3.0
+                    trigger_poll()
+            elif action == "CREATE_POLL":
+                node, _ = active_node()
+                term.leave()
+                msg = prompt_create_poll(node, (snap or {}).get("summary", {}))
+                term.enter()
+                last_frame = ""
+                if msg:
+                    toast, toast_until = msg[:40], time.monotonic() + 3.0
+                    trigger_poll()
             elif action == "WALLET_BEACON":
                 node, _ = active_node()
                 term.leave()

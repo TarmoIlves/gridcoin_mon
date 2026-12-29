@@ -561,10 +561,10 @@ class SendGrcDialog(Gtk.Window):
 
 
 class BeaconDialog(Gtk.Window):
-    """Inspect beacon status and optionally advertise / renew researcher beacon."""
+    """Inspect beacon status (formatted Details + optional Raw JSON tab) and advertise / renew."""
 
     def __init__(self, parent, node_cfg, on_done=None):
-        w, h = scale_dialog_size(parent, 640, 480)
+        w, h = scale_dialog_size(parent, 700, 520)
         is_test = (node_cfg or {}).get("network") == "testnet"
         title = "Researcher Beacon Status [TESTNET]" if is_test else "Researcher Beacon Status"
         super().__init__(title=title, transient_for=parent, modal=True, default_width=w, default_height=h)
@@ -574,6 +574,7 @@ class BeaconDialog(Gtk.Window):
 
         self._node_cfg = dict(node_cfg)
         self._on_done = on_done
+        self._raw_json = ""
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         for m in ("top", "bottom", "start", "end"):
@@ -584,21 +585,36 @@ class BeaconDialog(Gtk.Window):
         self.lbl_msg.add_css_class("muted")
         root.append(self.lbl_msg)
 
-        sc = Gtk.ScrolledWindow(vexpand=True)
+        nb = Gtk.Notebook(vexpand=True)
+        root.append(nb)
+
+        # Tab 1: Nicely formatted Details (default view, matching Block/Tx Inspector)
+        sc_det = Gtk.ScrolledWindow(vexpand=True)
+        self.details_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(self.details_box, f"set_margin_{m}")(10)
+        sc_det.set_child(self.details_box)
+        nb.append_page(sc_det, Gtk.Label(label="Details"))
+
+        # Tab 2: Optional Raw JSON
+        sc_raw = Gtk.ScrolledWindow(vexpand=True)
         self.tv = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
         self.tv.add_css_class("log-view")
-        sc.set_child(self.tv)
-        root.append(sc)
+        sc_raw.set_child(self.tv)
+        nb.append_page(sc_raw, Gtk.Label(label="Raw JSON"))
 
-        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.btn_adv = Gtk.Button(label="📡 Advertise / Renew Beacon")
         self.btn_adv.connect("clicked", self._confirm_advertise)
         btn_ref = Gtk.Button(label="↻ Refresh")
         btn_ref.connect("clicked", lambda *_: self._load_async())
+        spacer = Gtk.Box(hexpand=True)
+        btn_copy = Gtk.Button(label="📋 Copy JSON")
+        btn_copy.connect("clicked", lambda *_: _copy_clipboard(self._raw_json))
         btn_close = Gtk.Button(label="Close")
         btn_close.add_css_class("suggested-action")
         btn_close.connect("clicked", lambda *_: self.close())
-        for b in (self.btn_adv, btn_ref, btn_close):
+        for b in (self.btn_adv, btn_ref, spacer, btn_copy, btn_close):
             btn_row.append(b)
         root.append(btn_row)
 
@@ -614,14 +630,56 @@ class BeaconDialog(Gtk.Window):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_loaded(self, data, err):
+        clear_box(self.details_box)
+        for cls in ("status-ok", "status-warn", "status-err", "muted"):
+            self.lbl_msg.remove_css_class(cls)
+
         if err:
             self.lbl_msg.add_css_class("status-err")
             self.lbl_msg.set_text(err)
+            self._raw_json = ""
             self.tv.get_buffer().set_text("")
-        else:
-            self.lbl_msg.remove_css_class("status-err")
-            self.lbl_msg.set_text("Current beaconstatus response from daemon:")
-            self.tv.get_buffer().set_text(json.dumps(data, indent=2, default=str))
+            return False
+
+        self._raw_json = json.dumps(data, indent=2, default=str)
+        self.tv.get_buffer().set_text(self._raw_json)
+
+        headline, kind, sections = wallet_actions.format_beacon_details(data)
+        cls_map = {"ok": "status-ok", "warn": "status-warn", "err": "status-err", "muted": "muted"}
+        self.lbl_msg.add_css_class(cls_map.get(kind, "muted"))
+        self.lbl_msg.set_text(headline)
+
+        if not sections:
+            lbl = Gtk.Label(
+                label="No active or pending researcher beacon found in this wallet.\n"
+                      "Use 'Advertise / Renew Beacon' below if you are crunching BOINC projects.",
+                xalign=0,
+                wrap=True,
+            )
+            lbl.add_css_class("muted")
+            self.details_box.append(lbl)
+            return False
+
+        row_css = {"ok": "status-ok", "warn": "status-warn", "err": "status-err", "accent": "accent", "muted": "muted"}
+        for sec_title, rows in sections:
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            card.add_css_class("card-box")
+            lh = Gtk.Label(label=sec_title, xalign=0)
+            lh.add_css_class("section-title")
+            card.append(lh)
+
+            grid = Gtk.Grid(column_spacing=16, row_spacing=5)
+            for r_i, (k, v, rkind) in enumerate(rows):
+                lk = Gtk.Label(label=f"{k}:", xalign=0)
+                lk.add_css_class("muted")
+                lv = Gtk.Label(label=str(v), xalign=0, selectable=True, wrap=True, hexpand=True)
+                lv.add_css_class("mono")
+                if rkind in row_css:
+                    lv.add_css_class(row_css[rkind])
+                grid.attach(lk, 0, r_i, 1, 1)
+                grid.attach(lv, 1, r_i, 1, 1)
+            card.append(grid)
+            self.details_box.append(card)
         return False
 
     def _confirm_advertise(self, *_):

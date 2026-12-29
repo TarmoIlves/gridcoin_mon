@@ -943,6 +943,98 @@ def get_poll_results(node_cfg, poll_id, timeout=8.0):
         return None, redact_secrets(str(exc))
 
 
+POLL_TYPES = (
+    "survey",
+    "development",
+    "marketing",
+    "outreach",
+    "community",
+    "management",
+    "project",
+    "governance",
+)
+POLL_WEIGHT_TYPES = (
+    (1, "Balance"),
+    (2, "Magnitude + Balance"),
+)
+POLL_RESPONSE_TYPES = (
+    (1, "Yes / No / Abstain"),
+    (2, "Single Choice"),
+    (3, "Multiple Choice"),
+)
+
+
+def create_poll(
+    node_cfg,
+    poll_type,
+    title,
+    duration_days,
+    question,
+    answers="",
+    weight_type=2,
+    response_type=1,
+    url="",
+    required_fields="",
+    fee_outpoint="",
+    timeout=15.0,
+):
+    """Create and broadcast a Gridcoin network poll via `addpoll` (Poll v2/v3 RPC spec).
+
+    Exact Gridcoin `src/rpc/voting.cpp` positional arguments:
+      addpoll <type> <title> <days> <question> <answers> <weighttype> <responsetype> <url>
+              [required_fields] [fee_outpoint]
+    Note: Requires >= 100,000 GRC balance, costs 50 GRC, and requires a fully unlocked wallet.
+    """
+    ptype = str(poll_type or "").strip().lower()
+    if ptype not in POLL_TYPES:
+        return False, f"Invalid poll type '{ptype}'. Valid: {', '.join(POLL_TYPES)}"
+    t_str = str(title or "").strip()
+    if not t_str:
+        return False, "Poll title cannot be empty."
+    q_str = str(question or "").strip()
+    if not q_str:
+        return False, "Poll question cannot be empty."
+    u_str = str(url or "").strip()
+    if not u_str:
+        return False, "Discussion URL cannot be empty."
+    try:
+        days = int(duration_days)
+    except (TypeError, ValueError):
+        return False, "Duration (days) must be an integer."
+    if days < 7 or days > 180:
+        return False, "Duration must be between 7 and 180 days."
+    try:
+        wtype = int(weight_type)
+        rtype = int(response_type)
+    except (TypeError, ValueError):
+        return False, "Weight type and response type must be integers."
+    if wtype not in (1, 2):
+        return False, "Weight type must be 1 (Balance) or 2 (Magnitude + Balance)."
+    if rtype not in (1, 2, 3):
+        return False, "Response type must be 1 (Yes/No/Abstain), 2 (Single Choice), or 3 (Multiple Choice)."
+
+    ans_str = "" if rtype == 1 else str(answers or "").strip()
+    if rtype != 1:
+        parts = [p for p in ans_str.split(";") if p.strip()]
+        if len(parts) < 2:
+            return False, "Provide at least 2 semicolon-separated choices (e.g. Option A;Option B)."
+
+    req_str = str(required_fields or "").strip()
+    fee_op = str(fee_outpoint or "").strip()
+    params = [ptype, t_str, days, q_str, ans_str, wtype, rtype, u_str]
+    if fee_op:
+        params.append(req_str)
+        params.append(fee_op)
+    elif req_str:
+        params.append(req_str)
+
+    try:
+        res = rpc_call(node_cfg, "addpoll", params, timeout=timeout)
+        return True, res
+    except Exception as exc:
+        return False, redact_secrets(str(exc))
+
+
 def vote_poll(node_cfg, poll_id, choice_ids, timeout=12.0):
     """Cast a vote on an active poll via `votebyid(poll_id, choice_id...)`."""
     pid = (poll_id or "").strip()

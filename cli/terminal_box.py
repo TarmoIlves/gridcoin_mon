@@ -182,6 +182,8 @@ def read_key(timeout=0.15):
         "D": "SIDESTAKES",
         "a": "PEER_ADD",
         "A": "ADDRESS_BOOK",
+        "C": "UTXO_HEALTH",
+        "N": "CREATE_POLL",
         "P": "WALLET_SECURITY",
         "Y": "SIGN_VERIFY",
         "x": "PEER_DISCONNECT",

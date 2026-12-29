@@ -465,38 +465,67 @@ def prompt_send_grc(node_cfg, summary, cfg=None):
 
 
 def prompt_beacon_status(node_cfg):
-    """Inspect beaconstatus and optionally advertise / renew beacon."""
-    _clear_screen()
-    print(f"{BOLD}{BRIGHT_CYAN}RESEARCHER BEACON STATUS — {node_cfg.get('name', 'Node')}{RESET}\n")
+    """Inspect beaconstatus (clean Details view + optional Raw JSON toggle) and advertise/renew."""
+    show_raw = False
     data, err = wallet_actions.get_beacon_status(node_cfg)
-    if err:
-        print(f"{BRIGHT_RED}{err}{RESET}")
-    else:
-        txt = json.dumps(data, indent=2, default=str)
-        for ln in txt.splitlines()[:35]:
-            print(ln)
+    while True:
+        _clear_screen()
+        is_test = (node_cfg or {}).get("network") == "testnet"
+        tag = f" {BRIGHT_YELLOW}[TESTNET]{RESET}" if is_test else ""
+        print(f"{BOLD}{BRIGHT_CYAN}RESEARCHER BEACON STATUS — {node_cfg.get('name', 'Node')}{RESET}{tag}\n")
+        if err:
+            print(f"{BRIGHT_RED}{err}{RESET}")
+        elif show_raw:
+            print(f"{GRAY}(Raw JSON view){RESET}\n")
+            txt = json.dumps(data, indent=2, default=str)
+            for ln in txt.splitlines()[:38]:
+                print(ln)
+        else:
+            headline, kind, sections = wallet_actions.format_beacon_details(data)
+            h_col = BRIGHT_GREEN if kind == "ok" else (BRIGHT_YELLOW if kind == "warn" else GRAY)
+            print(f"{BOLD}{h_col}{headline}{RESET}\n")
+            col_map = {
+                "ok": BRIGHT_GREEN,
+                "warn": BRIGHT_YELLOW,
+                "err": BRIGHT_RED,
+                "accent": BRIGHT_CYAN,
+                "muted": GRAY,
+            }
+            for sec_title, rows in sections:
+                print(f"{BOLD}{sec_title}{RESET}")
+                for k, v, rkind in rows:
+                    vc = col_map.get(rkind, "")
+                    print(f"  {GRAY}{k:<20}{RESET} {vc}{v}{RESET}")
+                print()
 
-    print(f"\n{GRAY}[a] Advertise / Renew Beacon   [Enter] Return{RESET}")
-    try:
-        cmd = input("> ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        return ""
-    if cmd != "a":
-        return ""
-    try:
-        ans = input("Send `advertisebeacon` (requires Full wallet unlock + small fee)? [y/N]: ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        return ""
-    if ans not in ("y", "yes"):
-        return ""
-    ok, res = wallet_actions.advertise_beacon(node_cfg)
-    c = BRIGHT_GREEN if ok else BRIGHT_RED
-    print(f"\n{c}{json.dumps(res, indent=2, default=str) if ok else res}{RESET}")
-    try:
-        input("Press Enter to return...")
-    except (EOFError, KeyboardInterrupt):
-        pass
-    return "Beacon advertised" if ok else ""
+        view_lbl = "Details view" if show_raw else "Raw JSON"
+        print(f"\n{GRAY}[j] {view_lbl}   [a] Advertise / Renew Beacon   [r] Refresh   [Enter] Return{RESET}")
+        try:
+            cmd = input("> ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+        if cmd == "j":
+            show_raw = not show_raw
+            continue
+        if cmd == "r":
+            data, err = wallet_actions.get_beacon_status(node_cfg)
+            continue
+        if cmd != "a":
+            return ""
+        try:
+            ans = input("Send `advertisebeacon` (requires Full wallet unlock + small fee)? [y/N]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+        if ans not in ("y", "yes"):
+            continue
+        ok, res = wallet_actions.advertise_beacon(node_cfg)
+        c = BRIGHT_GREEN if ok else BRIGHT_RED
+        print(f"\n{c}{json.dumps(res, indent=2, default=str) if ok else res}{RESET}")
+        try:
+            input("Press Enter to return...")
+        except (EOFError, KeyboardInterrupt):
+            pass
+        return "Beacon advertised" if ok else ""
 
 
 def prompt_backup_wallet(node_cfg):
@@ -1147,3 +1176,224 @@ def prompt_sign_verify(node_cfg, summary=None):
         except (EOFError, KeyboardInterrupt):
             pass
     return ""
+
+
+def _parse_index_list(raw_str, max_len):
+    out = []
+    seen = set()
+    for tok in str(raw_str or "").replace(",", " ").split():
+        if tok.isdigit():
+            i = int(tok) - 1
+            if 0 <= i < max_len and i not in seen:
+                seen.add(i)
+                out.append(i)
+    return out
+
+
+def prompt_utxo_health(node_cfg, summary=None, cfg=None):
+    """UTXO Health inspector + Consolidation + Coin Control + Send Many (`sendmany`)."""
+    from core import address_book, coin_control
+
+    is_test = bool((summary or {}).get("is_testnet")) or (node_cfg or {}).get("network") == "testnet"
+    unit = "tGRC" if is_test else "GRC"
+    tag = f" {BRIGHT_YELLOW}[TESTNET]{RESET}" if is_test else ""
+
+    while True:
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}UTXO HEALTH, CONSOLIDATION & COIN CONTROL — {node_cfg.get('name', 'Node')}{RESET}{tag}\n")
+        utxos, err = coin_control.list_utxos(node_cfg, min_conf=0)
+        if err:
+            print(f"{BRIGHT_RED}Error: {err}{RESET}\n")
+            try:
+                input("Press Enter to return...")
+            except (EOFError, KeyboardInterrupt):
+                pass
+            return ""
+
+        s = coin_control.summarize_utxos(utxos)
+        print(
+            f"Total: {s['total_count']} UTXOs ({s['total_grc']:,.4f} {unit})  |  "
+            f"{BRIGHT_GREEN}Mature (>16h): {s['mature_count']} ({s['mature_grc']:,.2f}){RESET}  |  "
+            f"{BRIGHT_YELLOW}Immature: {s['immature_count']} ({s['immature_grc']:,.2f}){RESET}"
+        )
+        b_line = "  |  ".join(f"{b['label']}: {b['count']} ({b['grc']:,.0f})" for b in s["buckets"])
+        print(f"{GRAY}Buckets: {b_line}{RESET}\n")
+
+        shown = utxos[:25]
+        for idx, u in enumerate(shown, 1):
+            mc = BRIGHT_GREEN if u["mature"] else BRIGHT_YELLOW
+            m_tag = "Mat" if u["mature"] else "Imm"
+            lbl = u["label"] or u["address"][:18]
+            print(
+                f"  [{idx:>2}] {mc}{u['amount']:>12,.4f} {unit} ({m_tag}, {u['confirmations']:>5}c){RESET}  "
+                f"{lbl:<20} {GRAY}{u['txid_short']}:{u['vout']}{RESET}"
+            )
+        if len(utxos) > 25:
+            print(f"  {GRAY}... and {len(utxos) - 25} more UTXO(s){RESET}")
+
+        print(f"\n{GRAY}[c] Consolidate UTXOs  |  [s] Coin Control Spend  |  [m] Send Many  |  [Enter] Return{RESET}")
+        try:
+            cmd = input("> ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+        if not cmd:
+            return ""
+
+        if cmd == "c":
+            try:
+                pick = input("Enter UTXO #s (comma-separated) or 'small' (<100): ").strip().lower()
+                if not pick:
+                    continue
+                if pick == "small":
+                    chosen = [u for u in utxos if u["spendable"] and u["amount"] < 100.0][:coin_control.MAX_CONSOLIDATION_INPUTS]
+                else:
+                    chosen = [shown[i] for i in _parse_index_list(pick, len(shown)) if shown[i]["spendable"]]
+                if len(chosen) < 2:
+                    print(f"{BRIGHT_YELLOW}Need at least 2 spendable UTXOs to consolidate.{RESET}")
+                    input("Press Enter...")
+                    continue
+                tot = sum(u["amount"] for u in chosen)
+                ans = input(
+                    f"Merge {len(chosen)} UTXO(s) totaling {tot:,.6f} {unit} (fee {coin_control.DEFAULT_FEE_GRC:.4f})? Type YES: "
+                ).strip()
+            except (EOFError, KeyboardInterrupt):
+                return ""
+            if ans != "YES":
+                continue
+            ok, res = coin_control.consolidate_utxos(node_cfg, chosen)
+            print(f"\n{BRIGHT_GREEN if ok else BRIGHT_RED}{'Consolidated! TxID: ' + res if ok else res}{RESET}")
+            try:
+                input("Press Enter...")
+            except (EOFError, KeyboardInterrupt):
+                return "UTXOs consolidated" if ok else ""
+            if ok:
+                return "UTXOs consolidated"
+
+        elif cmd in ("s", "m"):
+            chosen = []
+            if cmd == "s":
+                try:
+                    pick = input("Enter UTXO #s to spend (comma-separated): ").strip()
+                    chosen = [shown[i] for i in _parse_index_list(pick, len(shown)) if shown[i]["spendable"]]
+                    if not chosen:
+                        continue
+                    print(f"{GRAY}Selected {len(chosen)} input(s) = {sum(u['amount'] for u in chosen):,.6f} {unit}{RESET}")
+                except (EOFError, KeyboardInterrupt):
+                    return ""
+
+            contacts = address_book.list_contacts(cfg or {}, is_testnet=is_test)
+            if contacts:
+                print(f"{GRAY}Address Book (@1..@{len(contacts)}): " + ", ".join(f"@{i}:{c['label']}" for i, c in enumerate(contacts[:6], 1)) + f"{RESET}")
+            recs = []
+            print(f"Enter recipients as `address amount` (or `@# amount`), blank line to finish:")
+            while True:
+                try:
+                    line = input(f"  Recipient #{len(recs) + 1}: ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    return ""
+                if not line:
+                    break
+                parts = line.split()
+                if len(parts) != 2:
+                    print(f"  {BRIGHT_YELLOW}Use format: <address_or_@#> <amount>{RESET}")
+                    continue
+                addr_tok, amt_tok = parts
+                if addr_tok.startswith("@") and addr_tok[1:].isdigit():
+                    ci = int(addr_tok[1:]) - 1
+                    if 0 <= ci < len(contacts):
+                        addr_tok = contacts[ci]["address"]
+                try:
+                    val = round(float(amt_tok.replace(",", ".")), 8)
+                    if val <= 0:
+                        raise ValueError
+                except ValueError:
+                    print(f"  {BRIGHT_YELLOW}Invalid positive amount.{RESET}")
+                    continue
+                recs.append((addr_tok, val))
+            if not recs:
+                continue
+            tot_out = sum(v for _, v in recs)
+            try:
+                ans = input(f"Broadcast {len(recs)} output(s) totaling {tot_out:,.6f} {unit}? Type YES: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                return ""
+            if ans != "YES":
+                continue
+            if cmd == "s":
+                ok, res = coin_control.send_raw_coin_control(node_cfg, chosen, recs)
+            else:
+                ok, res = coin_control.send_many_grc(node_cfg, recs)
+            print(f"\n{BRIGHT_GREEN if ok else BRIGHT_RED}{'Sent! TxID: ' + res if ok else res}{RESET}")
+            try:
+                input("Press Enter...")
+            except (EOFError, KeyboardInterrupt):
+                return f"Sent {tot_out:.4f} {unit}" if ok else ""
+            if ok:
+                return f"Sent {tot_out:.4f} {unit}"
+
+
+def prompt_create_poll(node_cfg, summary=None):
+    """Guided TUI wizard to create a Gridcoin network poll (`addpoll`)."""
+    is_test = bool((summary or {}).get("is_testnet")) or (node_cfg or {}).get("network") == "testnet"
+    unit = "tGRC" if is_test else "GRC"
+    tag = f" {BRIGHT_YELLOW}[TESTNET]{RESET}" if is_test else ""
+
+    _clear_screen()
+    print(f"{BOLD}{BRIGHT_CYAN}CREATE GRIDCOIN POLL (`addpoll`) — {node_cfg.get('name', 'Node')}{RESET}{tag}\n")
+    print(f"{BRIGHT_YELLOW}Requires >= 100,000 {unit} balance • Costs 50 {unit} • Wallet must be fully unlocked.{RESET}\n")
+    print(f"{GRAY}Valid poll types: {', '.join(gridcoin_rpc.POLL_TYPES)}{RESET}")
+
+    try:
+        ptype = input("Poll type [survey]: ").strip().lower() or "survey"
+        title = input("Poll title (empty to cancel): ").strip()
+        if not title:
+            return ""
+        days = int(input("Duration in days [14]: ").strip() or "14")
+        question = input("Poll question: ").strip()
+        print("Response mode: [1] Yes/No/Abstain  [2] Single Choice  [3] Multiple Choice")
+        rtype = int(input("Response mode [1]: ").strip() or "1")
+        choices = ""
+        if rtype != 1:
+            choices = input("Semicolon-separated choices (e.g. Option A;Option B): ").strip()
+        print("Vote weight: [1] Balance  [2] Magnitude + Balance")
+        wtype = int(input("Vote weight [2]: ").strip() or "2")
+        url = input("Discussion URL (https://...): ").strip()
+        req_f = input("Optional required_fields (name=value;..., blank if none): ").strip()
+        fee_op = input("Optional fee_outpoint (<txid>:<vout>, blank = auto): ").strip()
+
+        print(f"\n{BOLD}POLL PREVIEW:{RESET}")
+        print(f"  Type     : {ptype}")
+        print(f"  Title    : {title}")
+        print(f"  Days     : {days}")
+        print(f"  Question : {question}")
+        print(f"  Mode     : {rtype}  |  Weight: {wtype}")
+        if choices:
+            print(f"  Choices  : {choices}")
+        print(f"  URL      : {url}")
+        confirm = input(f"\nType CREATE to broadcast on-chain (costs 50 {unit}, irreversible): ").strip()
+    except (ValueError, EOFError, KeyboardInterrupt):
+        return ""
+
+    if confirm != "CREATE":
+        return ""
+
+    ok, res = gridcoin_rpc.create_poll(
+        node_cfg,
+        poll_type=ptype,
+        title=title,
+        duration_days=days,
+        question=question,
+        answers=choices,
+        weight_type=wtype,
+        response_type=rtype,
+        url=url,
+        required_fields=req_f,
+        fee_outpoint=fee_op,
+    )
+    out_s = json.dumps(res, indent=2, default=str) if isinstance(res, dict) else str(res)
+    print(f"\n{BRIGHT_GREEN if ok else BRIGHT_RED}{out_s}{RESET}")
+    try:
+        input("Press Enter to return...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    return "Poll created" if ok else ""

@@ -449,10 +449,12 @@ def _render_research_table(research, sel_idx, max_rows, inner, pal):
 
 def _render_polls_table(polls, sel_idx, max_rows, inner, pal, show_finished=False):
     mode_lbl = "Active + Finished" if show_finished else "Active Only"
-    sub = (
+    sub = truncate_ansi(
         f"  {BOLD}{CYAN}[ f: {mode_lbl} ]{RESET}  "
         f"{BOLD}{CYAN}[ V: Vote / Results ]{RESET}  "
-        f"{GRAY}({len(polls)} poll(s)){RESET}"
+        f"{BOLD}{CYAN}[ N: New Poll ]{RESET}  "
+        f"{GRAY}({len(polls)} poll(s)){RESET}",
+        inner,
     )
     cols = [
         ("RESULT", 18 if inner >= 92 else 14, "left"),

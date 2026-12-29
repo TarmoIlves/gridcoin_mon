@@ -145,6 +145,95 @@ def get_beacon_status(node_cfg, timeout=8.0):
         return None, _safe_err(exc)
 
 
+def _format_beacon_entry_rows(entry):
+    """Extract human-friendly ordered (label, value, kind) rows from one beacon dict."""
+    if not isinstance(entry, dict):
+        return [("Value", str(entry), "")]
+    field_map = [
+        ("cpid", "CPID", "accent"),
+        ("status", "Status", "ok"),
+        ("address", "Address", ""),
+        ("timestamp", "Timestamp", ""),
+        ("age", "Beacon Age", ""),
+        ("expires", "Expires", ""),
+        ("expiration", "Expiration", ""),
+        ("renewable", "Renewable", ""),
+        ("expired", "Expired", ""),
+        ("magnitude", "Magnitude", "accent"),
+        ("verification_code", "Verification Code", ""),
+        ("public_key", "Public Key", "muted"),
+        ("prev_beacon_hash", "Previous Hash", "muted"),
+    ]
+    rows = []
+    seen = set()
+    for key, label, kind in field_map:
+        if key in entry and entry[key] not in (None, ""):
+            val = entry[key]
+            seen.add(key)
+            if isinstance(val, bool):
+                val_s = "Yes" if val else "No"
+                if key == "expired" and val:
+                    kind = "err"
+                elif key == "renewable" and val:
+                    kind = "warn"
+            else:
+                val_s = str(val)
+            rows.append((label, val_s, kind))
+    for k, v in entry.items():
+        if k in seen or v in (None, "", [], {}):
+            continue
+        lbl = str(k).replace("_", " ").strip().title()
+        rows.append((lbl, str(v), "muted"))
+    return rows
+
+
+def format_beacon_details(data):
+    """Convert raw `beaconstatus` RPC dict into structured (headline, kind, sections)."""
+    if not isinstance(data, dict) or not data:
+        return "No beacon data returned by daemon.", "muted", []
+
+    active = data.get("active")
+    pending = data.get("pending")
+    sections = []
+
+    if isinstance(active, list) and active:
+        for i, item in enumerate(active, 1):
+            title = "ACTIVE BEACON" if len(active) == 1 else f"ACTIVE BEACON #{i}"
+            sections.append((title, _format_beacon_entry_rows(item)))
+    elif isinstance(active, dict) and active:
+        sections.append(("ACTIVE BEACON", _format_beacon_entry_rows(active)))
+
+    if isinstance(pending, list) and pending:
+        for i, item in enumerate(pending, 1):
+            title = "PENDING BEACON" if len(pending) == 1 else f"PENDING BEACON #{i}"
+            sections.append((title, _format_beacon_entry_rows(item)))
+    elif isinstance(pending, dict) and pending:
+        sections.append(("PENDING BEACON", _format_beacon_entry_rows(pending)))
+
+    # Handle top-level fields if daemon returned flat keys or extra metadata
+    extra_top = {k: v for k, v in data.items() if k not in ("active", "pending") and v not in (None, "", [], {})}
+    if extra_top:
+        sections.append(("BEACON SUMMARY" if not sections else "ADDITIONAL DETAILS", _format_beacon_entry_rows(extra_top)))
+
+    active_cnt = len(active) if isinstance(active, list) else (1 if isinstance(active, dict) and active else 0)
+    pending_cnt = len(pending) if isinstance(pending, list) else (1 if isinstance(pending, dict) and pending else 0)
+
+    if active_cnt > 0:
+        headline = f"Active Researcher Beacon ({active_cnt} active" + (f", {pending_cnt} pending)" if pending_cnt else ")")
+        kind = "ok"
+    elif pending_cnt > 0:
+        headline = f"Pending Beacon Advertisement ({pending_cnt} pending confirmation)"
+        kind = "warn"
+    elif sections:
+        headline = "Beacon Status Details"
+        kind = "muted"
+    else:
+        headline = "No active or pending beacon (Investor mode or beacon not yet advertised)."
+        kind = "muted"
+
+    return headline, kind, sections
+
+
 def advertise_beacon(node_cfg, force=False, timeout=12.0):
     """Advertise or renew the researcher beacon (`advertisebeacon`)."""
     params = [True] if force else []

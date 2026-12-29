@@ -86,6 +86,22 @@ class TestWalletActions(unittest.TestCase):
             self.assertEqual(err, "")
             self.assertIn("active", data)
 
+        headline, kind, sections = wallet_actions.format_beacon_details({
+            "active": [{"cpid": "abc123", "address": "SAddr1", "renewable": True, "expired": False}],
+            "pending": [],
+        })
+        self.assertEqual(kind, "ok")
+        self.assertIn("Active", headline)
+        self.assertEqual(len(sections), 1)
+        keys = [k for k, _v, _c in sections[0][1]]
+        self.assertIn("CPID", keys)
+        self.assertIn("Renewable", keys)
+
+        h_empty, k_empty, s_empty = wallet_actions.format_beacon_details({"active": [], "pending": []})
+        self.assertEqual(k_empty, "muted")
+        self.assertEqual(s_empty, [])
+        self.assertIn("No active", h_empty)
+
         with mock.patch("core.gridcoin_rpc.rpc_call", return_value={"result": "SUCCESS"}) as m:
             ok, res = wallet_actions.advertise_beacon(self.node)
             self.assertTrue(ok)
