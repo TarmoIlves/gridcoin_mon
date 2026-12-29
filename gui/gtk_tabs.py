@@ -5,7 +5,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Pango
 
-from core import gridcoin_rpc
+from core import earnings, gridcoin_rpc
 from gui.gtk_theme import clear_box
 
 
@@ -61,7 +61,7 @@ class _StickyTablePanel(Gtk.Box):
         self._btn_group.add_widget(sp)
         self.hdr_row.append(sp)
 
-    def render_rows(self, items, row_builder, empty_text="No items available."):
+    def render_rows(self, items, row_builder, empty_text="No items available.", extra_buttons_builder=None):
         clear_box(self.rows_box)
         if not items:
             lbl = Gtk.Label(label=empty_text, xalign=0)
@@ -93,12 +93,17 @@ class _StickyTablePanel(Gtk.Box):
                 self._size_groups[c_idx].add_widget(lbl)
                 row.append(lbl)
 
+            act_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            if extra_buttons_builder:
+                for btn in extra_buttons_builder(item):
+                    act_box.append(btn)
             btn_i = Gtk.Button(label="ℹ")
             btn_i.add_css_class("mini-btn")
             btn_i.set_tooltip_text("Inspect full details & raw JSON")
             btn_i.connect("clicked", lambda _b, it=item: self._on_inspect(it) if self._on_inspect else None)
-            self._btn_group.add_widget(btn_i)
-            row.append(btn_i)
+            act_box.append(btn_i)
+            self._btn_group.add_widget(act_box)
+            row.append(act_box)
             self.rows_box.append(row)
 
 
@@ -162,11 +167,29 @@ class BlocksPanel(_StickyTablePanel):
         self.render_rows(blocks, _build, empty_text="Waiting for block data from gridcoinresearchd...")
 
 
-class TransactionsPanel(_StickyTablePanel):
-    """Tab 2: Recent Wallet Transactions."""
+class TransactionsPanel(Gtk.Box):
+    """Tab 2: Earnings summary bar + Export CSV/JSON + Recent Wallet Transactions."""
 
-    def __init__(self, on_inspect=None):
-        super().__init__(
+    def __init__(self, on_inspect=None, on_export=None):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
+        self._on_export = on_export
+
+        top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lbl_earnings = Gtk.Label(label="Loading earnings summary...", xalign=0, hexpand=True, wrap=True)
+        self.lbl_earnings.add_css_class("accent")
+        btn_csv = Gtk.Button(label="💾 Export CSV")
+        btn_csv.add_css_class("mini-btn")
+        btn_csv.set_tooltip_text("Export loaded transactions to CSV (e)")
+        btn_csv.connect("clicked", lambda *_: self._on_export("csv") if self._on_export else None)
+        btn_json = Gtk.Button(label="💾 JSON")
+        btn_json.add_css_class("mini-btn")
+        btn_json.set_tooltip_text("Export loaded transactions & earnings summary to JSON")
+        btn_json.connect("clicked", lambda *_: self._on_export("json") if self._on_export else None)
+        for w_item in (self.lbl_earnings, btn_csv, btn_json):
+            top_bar.append(w_item)
+        self.append(top_bar)
+
+        self.table = _StickyTablePanel(
             columns=[
                 ("TIME", 0.0, 152, False),
                 ("TYPE", 0.0, 90, False),
@@ -177,8 +200,21 @@ class TransactionsPanel(_StickyTablePanel):
             ],
             on_inspect=on_inspect,
         )
+        self.append(self.table)
 
-    def update(self, txs):
+    def update(self, txs, earnings_summary=None, is_testnet=False):
+        unit = "tGRC" if is_testnet else "GRC"
+        self.table._set_columns([
+            ("TIME", 0.0, 152, False),
+            ("TYPE", 0.0, 90, False),
+            (f"AMOUNT ({unit})", 1.0, 120, False),
+            ("CONF", 1.0, 62, False),
+            ("ADDRESS / LABEL", 0.0, 180, True),
+            ("TXID", 0.0, 160, False),
+        ])
+        summary = earnings_summary if isinstance(earnings_summary, dict) and earnings_summary else earnings.summarize_transactions(txs)
+        self.lbl_earnings.set_text(earnings.format_earnings_bar(summary, unit=unit))
+
         def _build(tx):
             kind = tx.get("type") or "Tx"
             amt = float(tx.get("amount") or 0.0)
@@ -202,27 +238,48 @@ class TransactionsPanel(_StickyTablePanel):
                 (tx.get("txid_short") or "-", ("muted", "mono"), tx.get("txid") or ""),
             ]
 
-        self.render_rows(txs, _build, empty_text="No recent wallet transactions found.")
+        self.table.render_rows(txs, _build, empty_text="No recent wallet transactions found.")
 
 
-class PeersPanel(_StickyTablePanel):
-    """Tab 3: Connected Network Peers."""
+class PeersPanel(Gtk.Box):
+    """Tab 3: Connected Network Peers with Add/Disconnect/Ban controls."""
 
-    def __init__(self, on_inspect=None):
-        super().__init__(
+    def __init__(self, on_inspect=None, on_manage=None, on_disconnect=None, on_ban=None):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
+        self._on_manage = on_manage
+        self._on_disconnect = on_disconnect
+        self._on_ban = on_ban
+
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lbl_summary = Gtk.Label(label="Connected peers", xalign=0, hexpand=True)
+        self.lbl_summary.add_css_class("muted")
+        btn_manage = Gtk.Button(label="➕ Add / Manage Peers & Bans")
+        btn_manage.add_css_class("mini-btn")
+        btn_manage.set_tooltip_text("Connect peer (addnode) or view/unban banned IPs")
+        btn_manage.connect("clicked", lambda *_: self._on_manage() if self._on_manage else None)
+        bar.append(self.lbl_summary)
+        bar.append(btn_manage)
+        self.append(bar)
+
+        self.table = _StickyTablePanel(
             columns=[
                 ("ADDRESS", 0.0, 185, False),
                 ("DIR", 0.0, 44, False),
-                ("CLIENT / SUBVERSION", 0.0, 180, True),
+                ("CLIENT / SUBVERSION", 0.0, 175, True),
                 ("PING", 1.0, 74, False),
                 ("SYNCED", 1.0, 88, False),
-                ("TRAFFIC (TX / RX)", 1.0, 148, False),
-                ("CONNECTED", 1.0, 86, False),
+                ("TRAFFIC (TX / RX)", 1.0, 142, False),
+                ("CONNECTED", 1.0, 82, False),
             ],
             on_inspect=on_inspect,
         )
+        self.append(self.table)
 
     def update(self, peers):
+        in_c = sum(1 for p in (peers or []) if p.get("inbound"))
+        out_c = len(peers or []) - in_c
+        self.lbl_summary.set_text(f"{len(peers or [])} connected peer(s)  ({in_c} inbound / {out_c} outbound)")
+
         def _build(p):
             ping = p.get("ping_ms")
             if ping is None:
@@ -242,4 +299,25 @@ class PeersPanel(_StickyTablePanel):
                 (gridcoin_rpc.fmt_age(p.get("conntime")), "muted", gridcoin_rpc.fmt_timestamp(p.get("conntime"))),
             ]
 
-        self.render_rows(peers, _build, empty_text="No connected peers reported.")
+        def _extra_btns(p):
+            btns = []
+            if self._on_disconnect:
+                b_disc = Gtk.Button(label="✕")
+                b_disc.add_css_class("mini-btn")
+                b_disc.set_tooltip_text(f"Disconnect {p.get('addr', '')}")
+                b_disc.connect("clicked", lambda _b, peer=p: self._on_disconnect(peer))
+                btns.append(b_disc)
+            if self._on_ban:
+                b_ban = Gtk.Button(label="🚫")
+                b_ban.add_css_class("mini-btn")
+                b_ban.set_tooltip_text(f"Ban {p.get('addr', '')} for 24h")
+                b_ban.connect("clicked", lambda _b, peer=p: self._on_ban(peer))
+                btns.append(b_ban)
+            return btns
+
+        self.table.render_rows(
+            peers,
+            _build,
+            empty_text="No connected peers reported.",
+            extra_buttons_builder=_extra_btns,
+        )

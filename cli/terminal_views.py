@@ -11,7 +11,7 @@ from cli.terminal_box import (
     visible_len,
 )
 from cli.terminal_theme import BOLD, CYAN, GRAY, GREEN, RED, RESET, WHITE, YELLOW, get_ansi_palette
-from core import gridcoin_rpc, ssh_remote
+from core import earnings, gridcoin_rpc, ssh_remote
 from core.version import APP_VERSION
 
 TABS = [
@@ -264,11 +264,19 @@ def _render_blocks_table(blocks, sel_idx, max_rows, inner, pal, is_testnet=False
     return out
 
 
-def _render_txs_table(txs, sel_idx, max_rows, inner, pal):
+def _render_txs_table(txs, sel_idx, max_rows, inner, pal, earnings_summary=None, is_testnet=False):
+    unit = "tGRC" if is_testnet else "GRC"
+    summary = earnings_summary if isinstance(earnings_summary, dict) and earnings_summary else earnings.summarize_transactions(txs)
+    earn_txt = earnings.format_earnings_bar(summary, unit=unit, compact=(inner < 104))
+    sub = truncate_ansi(
+        f"  {BOLD}{CYAN}[e: Export]{RESET}  {pal['accent']}{earn_txt}{RESET}",
+        inner,
+    )
+
     cols = [
         ("TIME", 19, "left"),
         ("TYPE", 9, "left"),
-        ("AMOUNT", 13, "right"),
+        (f"AMT({unit})", 13, "right"),
         ("CONF", 6, "right"),
     ]
     fixed = sum(w for _, w, _ in cols) + 2 + len(cols)
@@ -276,14 +284,15 @@ def _render_txs_table(txs, sel_idx, max_rows, inner, pal):
     cols.append(("ADDRESS / LABEL", rem, "left"))
 
     hdr = "  " + " ".join(pad_ansi(f"{BOLD}{pal['muted']}{t}{RESET}", w, al) for t, w, al in cols)
-    out = [(hdr, "")]
+    out = [(sub, ""), (hdr, "")]
     if not txs:
         out.append((f"  {pal['muted']}No recent transactions.{RESET}", ""))
         return out
 
+    data_budget = max(1, max_rows - 1)
     sel = max(0, min(sel_idx, len(txs) - 1))
-    start = max(0, sel - max_rows + 1) if sel >= max_rows else 0
-    for i, tx in enumerate(txs[start:start + max_rows]):
+    start = max(0, sel - data_budget + 1) if sel >= data_budget else 0
+    for i, tx in enumerate(txs[start:start + data_budget]):
         real_i = start + i
         is_sel = real_i == sel
         ptr = f"{BOLD}{pal['accent']}▸{RESET} " if is_sel else "  "
@@ -309,6 +318,14 @@ def _render_txs_table(txs, sel_idx, max_rows, inner, pal):
 
 
 def _render_peers_table(peers, sel_idx, max_rows, inner, pal):
+    in_c = sum(1 for p in (peers or []) if p.get("inbound"))
+    out_c = len(peers or []) - in_c
+    sub = truncate_ansi(
+        f"  {BOLD}{CYAN}[a: Add]{RESET} {BOLD}{CYAN}[x: Disc]{RESET} "
+        f"{BOLD}{CYAN}[X: Ban]{RESET} {BOLD}{CYAN}[b: Banned]{RESET}  "
+        f"{GRAY}({len(peers or [])} peers: {in_c} in / {out_c} out){RESET}",
+        inner,
+    )
     cols = [
         ("ADDRESS", 22, "left"),
         ("DIR", 3, "left"),
@@ -320,14 +337,15 @@ def _render_peers_table(peers, sel_idx, max_rows, inner, pal):
     cols.append(("CLIENT / SUBVERSION", rem, "left"))
 
     hdr = "  " + " ".join(pad_ansi(f"{BOLD}{pal['muted']}{t}{RESET}", w, al) for t, w, al in cols)
-    out = [(hdr, "")]
+    out = [(sub, ""), (hdr, "")]
     if not peers:
         out.append((f"  {pal['muted']}No connected peers.{RESET}", ""))
         return out
 
+    data_budget = max(1, max_rows - 1)
     sel = max(0, min(sel_idx, len(peers) - 1))
-    start = max(0, sel - max_rows + 1) if sel >= max_rows else 0
-    for i, p in enumerate(peers[start:start + max_rows]):
+    start = max(0, sel - data_budget + 1) if sel >= data_budget else 0
+    for i, p in enumerate(peers[start:start + data_budget]):
         real_i = start + i
         is_sel = real_i == sel
         ptr = f"{BOLD}{pal['accent']}▸{RESET} " if is_sel else "  "
@@ -355,11 +373,14 @@ def _render_peers_table(peers, sel_idx, max_rows, inner, pal):
 def _render_research_table(research, sel_idx, max_rows, inner, pal):
     r = research if isinstance(research, dict) else {}
     sb = r.get("superblock") or {}
-    sb_line = (
-        f"  {GRAY}Superblock:{RESET} {CYAN}#{sb.get('height', 0):,}{RESET} "
-        f"{GRAY}Age:{RESET} {WHITE}{sb.get('age_str', 'N/A')}{RESET}  "
-        f"{GRAY}Whitelist:{RESET} {GREEN}{r.get('active_project_count', 0)}{RESET} active  "
-        f"{GRAY}Your Mag:{RESET} {BOLD}{pal['accent']}{float(r.get('total_magnitude') or 0.0):.2f}{RESET}"
+    ss_cnt = len(r.get("sidestakes") or [])
+    ss_lbl = f"D: Side-Stakes({ss_cnt})" if ss_cnt else "D: Side-Stakes"
+    sb_line = truncate_ansi(
+        f"  {BOLD}{CYAN}[M: MRC]{RESET} {BOLD}{CYAN}[{ss_lbl}]{RESET}  "
+        f"{GRAY}SB:{RESET} {CYAN}#{sb.get('height', 0):,}{RESET} "
+        f"{GRAY}({sb.get('age_str', 'N/A')}){RESET}  "
+        f"{GRAY}Mag:{RESET} {BOLD}{pal['accent']}{float(r.get('total_magnitude') or 0.0):.2f}{RESET}",
+        inner,
     )
 
     show_url = inner >= 104
@@ -556,7 +577,15 @@ def build_dashboard(
             (snap or {}).get("blocks", []), sel_idx, table_max_rows, inner, pal, is_testnet=is_test
         )
     elif tab_key == "transactions":
-        t_rows = _render_txs_table((snap or {}).get("transactions", []), sel_idx, table_max_rows, inner, pal)
+        t_rows = _render_txs_table(
+            (snap or {}).get("transactions", []),
+            sel_idx,
+            table_max_rows,
+            inner,
+            pal,
+            earnings_summary=(snap or {}).get("earnings"),
+            is_testnet=is_test,
+        )
     elif tab_key == "peers":
         t_rows = _render_peers_table((snap or {}).get("peers", []), sel_idx, table_max_rows, inner, pal)
     elif tab_key == "research":

@@ -9,19 +9,26 @@ import tty
 
 from cli.terminal_box import get_terminal_size, read_key
 from cli.terminal_dialogs import (
+    prompt_add_peer,
     prompt_backup_wallet,
+    prompt_banned_peers,
     prompt_beacon_status,
+    prompt_export_transactions,
     prompt_log_search,
+    prompt_mrc_claim,
+    prompt_peer_action,
     prompt_poll_vote,
     prompt_receive_addresses,
     prompt_rpc_console,
     prompt_send_grc,
     prompt_settings,
     prompt_ssh_secret,
+    prompt_stop_daemon,
     prompt_wallet_unlock,
     show_daemon_info,
     show_detail_inspector,
     show_help_view,
+    show_sidestakes,
 )
 from cli.terminal_views import TABS, build_dashboard
 from core import config_manager, daemon_update, gridcoin_rpc, ssh_remote, ssh_tunnel
@@ -386,6 +393,76 @@ def main():
                 if isinstance(new_rel, dict) and new_rel.get("ok"):
                     with state_lock:
                         state["release_info"] = new_rel
+            elif action == "EXPORT_TXS":
+                if TABS[tab_idx][0] == "transactions":
+                    node, _ = active_node()
+                    tx_list = (snap or {}).get("all_transactions") or (snap or {}).get("transactions") or []
+                    chain = ((snap or {}).get("summary") or {}).get("chain") or node.get("network") or "main"
+                    term.leave()
+                    msg = prompt_export_transactions(
+                        tx_list, (snap or {}).get("earnings"), node_name=node.get("name", "node"), chain=chain
+                    )
+                    term.enter()
+                    last_frame = ""
+                    if msg:
+                        toast, toast_until = msg[:40], time.monotonic() + 3.0
+            elif action == "MRC_CLAIM":
+                node, _ = active_node()
+                term.leave()
+                msg = prompt_mrc_claim(node, (snap or {}).get("summary", {}))
+                term.enter()
+                last_frame = ""
+                if msg:
+                    toast, toast_until = msg[:40], time.monotonic() + 3.0
+                    trigger_poll()
+            elif action == "SIDESTAKES":
+                node, _ = active_node()
+                term.leave()
+                show_sidestakes(node)
+                term.enter()
+                last_frame = ""
+            elif action == "PEER_ADD":
+                if TABS[tab_idx][0] == "peers":
+                    node, _ = active_node()
+                    term.leave()
+                    msg = prompt_add_peer(node)
+                    term.enter()
+                    last_frame = ""
+                    if msg:
+                        toast, toast_until = msg[:40], time.monotonic() + 3.0
+                        trigger_poll()
+            elif action in ("PEER_DISCONNECT", "PEER_BAN"):
+                if TABS[tab_idx][0] == "peers":
+                    peers = (snap or {}).get("peers", [])
+                    if peers and 0 <= sel_idx < len(peers):
+                        node, _ = active_node()
+                        term.leave()
+                        msg = prompt_peer_action(
+                            node, peers[sel_idx], action="ban" if action == "PEER_BAN" else "disconnect"
+                        )
+                        term.enter()
+                        last_frame = ""
+                        if msg:
+                            toast, toast_until = msg[:40], time.monotonic() + 3.0
+                            trigger_poll()
+            elif action == "PEER_BANNED":
+                if TABS[tab_idx][0] == "peers":
+                    node, _ = active_node()
+                    term.leave()
+                    prompt_banned_peers(node)
+                    term.enter()
+                    last_frame = ""
+                    trigger_poll()
+            elif action == "STOP_DAEMON":
+                node, _ = active_node()
+                is_test = bool(((snap or {}).get("summary") or {}).get("is_testnet")) or node.get("network") == "testnet"
+                term.leave()
+                msg = prompt_stop_daemon(node, is_testnet=is_test)
+                term.enter()
+                last_frame = ""
+                if msg:
+                    toast, toast_until = msg[:40], time.monotonic() + 3.0
+                    trigger_poll()
             elif action == "HELP":
                 term.leave()
                 show_help_view()

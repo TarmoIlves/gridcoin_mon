@@ -603,6 +603,17 @@ def show_daemon_info(node_cfg, release_info=None):
         rows = [
             ("Client / Version", info.get("subversion") or "gridcoinresearchd"),
             ("Protocol / Offset", f"protocol {info.get('protocolversion', '-')}  •  timeoffset {int(info.get('timeoffset') or 0):+d}s"),
+        ]
+        clk = info.get("clock_stats")
+        if isinstance(clk, dict):
+            q_col = BRIGHT_GREEN if clk.get("time_quorum") else BRIGHT_YELLOW
+            q_lbl = "Active (Network Quorum)" if clk.get("time_quorum") else "Local Clock Fallback (No Peer Quorum)"
+            rows.append((
+                "Clock Quorum",
+                f"{q_col}{q_lbl}{RESET}  •  median {int(clk.get('peer_median') or 0):+d}s  •  "
+                f"lead>16s: {int(clk.get('lead_over_16') or 0)}/{int(clk.get('blocks_seen') or 0):,}",
+            ))
+        rows.extend([
             ("Release Status", f"{st_col}{cmp_res.get('summary_line', '-')}{RESET}"),
             ("Latest Release", cmp_res.get("release_name") or "-"),
             ("Release URL", cmp_res.get("release_url") or daemon_update.GRIDCOIN_RELEASES_URL),
@@ -615,7 +626,7 @@ def show_daemon_info(node_cfg, release_info=None):
             ("Auth Source", info.get("auth_source") or "-"),
             ("Wallet Version", f"{info.get('walletversion', '-')}  •  {info.get('txcount', 0):,} txs  •  keypool {info.get('keypoolsize', 0):,}"),
             ("Daemon Warnings", info.get("warnings") or "None"),
-        ]
+        ])
         for k, v in rows:
             print(f"  {GRAY}{k:<22}{RESET} {v}")
 
@@ -627,3 +638,257 @@ def show_daemon_info(node_cfg, release_info=None):
             rel = daemon_update.fetch_latest_gridcoin_release(force=True, timeout=6.0)
             continue
         return rel
+
+
+def prompt_export_transactions(txs, earnings_summary, node_name="node", chain="main"):
+    """Interactive TUI prompt to export loaded transactions to CSV or JSON."""
+    import os
+    from core import earnings
+
+    _clear_screen()
+    unit = "tGRC" if str(chain).lower() in ("test", "testnet") else "GRC"
+    print(f"{BOLD}{BRIGHT_CYAN}EXPORT TRANSACTIONS — {node_name}{RESET}\n")
+    print(f"Loaded transactions : {len(txs or [])}")
+    print(f"Earnings summary    : {earnings.format_earnings_bar(earnings_summary, unit=unit)}\n")
+    try:
+        fmt = input("Format [1=CSV, 2=JSON] (default 1): ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return ""
+    is_json = fmt in ("2", "json", "j")
+    ext = "json" if is_json else "csv"
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in (node_name or "node")).strip("_") or "node"
+    default_path = os.path.expanduser(f"~/gridcoin_txs_{safe}.{ext}")
+    try:
+        path = input(f"Output path [{default_path}]: ").strip() or default_path
+    except (EOFError, KeyboardInterrupt):
+        return ""
+    try:
+        if is_json:
+            saved = earnings.export_transactions_json(txs, path, summary=earnings_summary, node_name=node_name, chain=chain)
+        else:
+            saved = earnings.export_transactions_csv(txs, path)
+        print(f"\n{BRIGHT_GREEN}Exported {len(txs or [])} transaction(s) to {saved}{RESET}")
+        msg = f"Exported -> {os.path.basename(saved)}"
+    except OSError as exc:
+        print(f"\n{BRIGHT_RED}Export failed: {exc}{RESET}")
+        msg = ""
+    try:
+        input("Press Enter to return...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    return msg
+
+
+def prompt_mrc_claim(node_cfg, summary=None):
+    """Inspect `getmrcinfo`, run optional dry-run, and submit confirmed `createmrcrequest`."""
+    from core import node_ops
+
+    is_test = bool((summary or {}).get("is_testnet")) or (node_cfg or {}).get("network") == "testnet"
+    unit = "tGRC" if is_test else "GRC"
+    _clear_screen()
+    tag = f" {BRIGHT_YELLOW}[TESTNET]{RESET}" if is_test else ""
+    print(f"{BOLD}{BRIGHT_CYAN}MANUAL REWARD CLAIM (MRC) — {node_cfg.get('name', 'Node')}{RESET}{tag}\n")
+    info, err = node_ops.get_mrc_info(node_cfg)
+    if err:
+        print(f"{BRIGHT_YELLOW}getmrcinfo note: {err}{RESET}\n")
+    else:
+        pend = float((summary or {}).get("pending_reward") or 0.0)
+        print(f"Wallet Pending Research : {pend:,.4f} {unit}")
+        print(f"MRC Queue Requests      : {info.get('queue_count', 0)}")
+        print(f"Calculated Min Fee      : {float(info.get('min_fee') or 0.0):,.4f} {unit}")
+        if info.get("raw") is not None:
+            print(f"\n{GRAY}{json.dumps(info['raw'], indent=2, default=str)[:900]}{RESET}\n")
+
+    try:
+        choice = input("[d] Dry-run estimate  |  [c] Submit MRC claim  |  [Enter] Return: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return ""
+    if choice not in ("d", "c"):
+        return ""
+
+    try:
+        fee_raw = input(f"Optional custom fee ({unit}, blank = auto minimum): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return ""
+    fee = fee_raw if fee_raw else None
+
+    if choice == "c":
+        try:
+            ans = input("Broadcast createmrcrequest to network now? [y/N]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+        if ans not in ("y", "yes"):
+            return ""
+
+    ok, res = node_ops.create_mrc_request(node_cfg, fee=fee, dry_run=(choice == "d"))
+    c = BRIGHT_GREEN if ok else BRIGHT_RED
+    out_s = json.dumps(res, indent=2, default=str) if isinstance(res, (dict, list)) else str(res)
+    print(f"\n{c}{out_s}{RESET}")
+    try:
+        input("\nPress Enter to return...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    return "MRC request submitted" if (ok and choice == "c") else ""
+
+
+def show_sidestakes(node_cfg):
+    """Display active local & mandatory sidestaking splits (`listsidestakes`)."""
+    from core import node_ops
+
+    _clear_screen()
+    print(f"{BOLD}{BRIGHT_CYAN}ACTIVE SIDE-STAKING SPLITS — {node_cfg.get('name', 'Node')}{RESET}\n")
+    items, err = node_ops.get_sidestakes(node_cfg)
+    if err:
+        print(f"{BRIGHT_RED}Error: {err}{RESET}\n")
+    elif not items:
+        print(f"{GRAY}No local or mandatory sidestakes configured on this daemon.{RESET}\n")
+    else:
+        tot = sum(float(s.get("allocation_pct") or 0.0) for s in items)
+        print(f"Found {len(items)} sidestake(s)  •  Total allocation: {tot:.2f}%\n")
+        for s in items:
+            kc = BRIGHT_YELLOW if s.get("mandatory") else BRIGHT_CYAN
+            print(
+                f"  {kc}{s.get('kind', 'Local'):<10}{RESET} "
+                f"{BRIGHT_GREEN}{float(s.get('allocation_pct') or 0.0):6.2f}%{RESET}  "
+                f"{s.get('address', '-')}  {GRAY}{s.get('description') or s.get('status') or ''}{RESET}"
+            )
+        print()
+    try:
+        input("Press Enter to return...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+
+
+def prompt_add_peer(node_cfg):
+    """Prompt to add/connect/remove a peer via `addnode`."""
+    from core import node_ops
+
+    _clear_screen()
+    print(f"{BOLD}{BRIGHT_CYAN}ADD / CONNECT PEER (`addnode`) — {node_cfg.get('name', 'Node')}{RESET}\n")
+    try:
+        addr = input("Peer host:port (empty to cancel): ").strip()
+        if not addr:
+            return ""
+        cmd = input("Action [onetry / add / remove] (default onetry): ").strip().lower() or "onetry"
+    except (EOFError, KeyboardInterrupt):
+        return ""
+    ok, msg = node_ops.add_peer_node(node_cfg, addr, command=cmd)
+    c = BRIGHT_GREEN if ok else BRIGHT_RED
+    print(f"\n{c}{msg}{RESET}")
+    try:
+        input("Press Enter to return...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    return msg if ok else ""
+
+
+def prompt_peer_action(node_cfg, peer, action="disconnect"):
+    """Prompt to disconnect or ban the currently selected peer."""
+    from core import node_ops
+
+    addr = (peer or {}).get("addr") or ""
+    if not addr:
+        return ""
+    _clear_screen()
+    if action == "ban":
+        print(f"{BOLD}{BRIGHT_CYAN}BAN PEER (`setban`) — {addr}{RESET}\n")
+        try:
+            dur_s = input("Ban duration in hours [default 24]: ").strip() or "24"
+            hrs = max(1.0, float(dur_s))
+            ans = input(f"Ban {addr} for {hrs:g} hour(s)? [y/N]: ").strip().lower()
+        except (ValueError, EOFError, KeyboardInterrupt):
+            return ""
+        if ans not in ("y", "yes"):
+            return ""
+        ok, msg = node_ops.ban_peer(node_cfg, addr, duration_sec=int(hrs * 3600))
+    else:
+        print(f"{BOLD}{BRIGHT_CYAN}DISCONNECT PEER (`disconnectnode`) — {addr}{RESET}\n")
+        try:
+            ans = input(f"Disconnect peer {addr}? [y/N]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+        if ans not in ("y", "yes"):
+            return ""
+        ok, msg = node_ops.disconnect_peer(node_cfg, addr)
+    c = BRIGHT_GREEN if ok else BRIGHT_RED
+    print(f"\n{c}{msg}{RESET}")
+    try:
+        input("Press Enter to return...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    return msg if ok else ""
+
+
+def prompt_banned_peers(node_cfg):
+    """Display `listbanned` and allow unbanning by number or manually banning an IP/subnet."""
+    from core import node_ops
+
+    while True:
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}BANNED PEERS (`listbanned` / `setban`) — {node_cfg.get('name', 'Node')}{RESET}\n")
+        items, err = node_ops.list_banned_peers(node_cfg)
+        if err:
+            print(f"{BRIGHT_RED}Error: {err}{RESET}\n")
+        elif not items:
+            print(f"{GRAY}No banned peers.{RESET}\n")
+        else:
+            for idx, b in enumerate(items, 1):
+                until = gridcoin_rpc.fmt_timestamp(b.get("banned_until"))
+                print(f"  [{idx}] {b.get('address', '-'):<24} until {until}  {GRAY}({b.get('ban_reason', '')}){RESET}")
+            print()
+        try:
+            cmd = input("Enter # to unban, [b] to ban IP/subnet, or [Enter] to return: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+        if not cmd:
+            return ""
+        if cmd.lower() == "b":
+            try:
+                ip = input("IP or CIDR subnet to ban: ").strip()
+                if not ip:
+                    continue
+                hrs = max(1.0, float(input("Hours [24]: ").strip() or "24"))
+            except (ValueError, EOFError, KeyboardInterrupt):
+                continue
+            ok, msg = node_ops.ban_peer(node_cfg, ip, duration_sec=int(hrs * 3600))
+            print(f"\n{BRIGHT_GREEN if ok else BRIGHT_RED}{msg}{RESET}")
+            try:
+                input("Press Enter...")
+            except (EOFError, KeyboardInterrupt):
+                return ""
+            continue
+        if cmd.isdigit():
+            i = int(cmd) - 1
+            if 0 <= i < len(items):
+                ok, msg = node_ops.unban_peer(node_cfg, items[i]["address"])
+                print(f"\n{BRIGHT_GREEN if ok else BRIGHT_RED}{msg}{RESET}")
+                try:
+                    input("Press Enter...")
+                except (EOFError, KeyboardInterrupt):
+                    return ""
+
+
+def prompt_stop_daemon(node_cfg, is_testnet=False):
+    """Explicit STOP confirmation before sending graceful `stop` RPC to daemon."""
+    from core import node_ops
+
+    _clear_screen()
+    name = (node_cfg or {}).get("name") or (node_cfg or {}).get("host") or "Node"
+    tag = f" {BRIGHT_YELLOW}[TESTNET]{RESET}" if is_testnet else ""
+    print(f"{BOLD}{BRIGHT_RED}GRACEFUL DAEMON STOP (`stop`) — {name}{RESET}{tag}\n")
+    print("This cleanly shuts down gridcoinresearchd (useful before upgrading or recompiling).")
+    print("The node will remain offline until started again on the host.\n")
+    try:
+        typed = input("Type STOP to shut down the daemon (anything else cancels): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return ""
+    if typed.upper() != "STOP":
+        return ""
+    ok, msg = node_ops.stop_daemon(node_cfg)
+    c = BRIGHT_GREEN if ok else BRIGHT_RED
+    print(f"\n{c}{msg}{RESET}")
+    try:
+        input("Press Enter to return...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    return msg if ok else ""

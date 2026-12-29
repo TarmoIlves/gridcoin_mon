@@ -1161,6 +1161,7 @@ def get_daemon_info(node_cfg, timeout=6.0):
         ("superblockage", []),
         ("getnettotals", []),
         ("getpeerinfo", []),
+        ("getclockstats", []),
     ]
     res = rpc_batch(node_cfg, calls, timeout=timeout)
     ni, _ = res.get(0, ({}, None))
@@ -1169,6 +1170,7 @@ def get_daemon_info(node_cfg, timeout=6.0):
     sb, _ = res.get(3, ({}, None))
     nt, _ = res.get(4, ({}, None))
     peers, _ = res.get(5, ([], None))
+    clk, clk_err = res.get(6, (None, "unsupported"))
 
     ni = ni if isinstance(ni, dict) else {}
     ci = ci if isinstance(ci, dict) else {}
@@ -1176,6 +1178,18 @@ def get_daemon_info(node_cfg, timeout=6.0):
     sb = sb if isinstance(sb, dict) else {}
     nt = nt if isinstance(nt, dict) else {}
     peers = peers if isinstance(peers, list) else []
+    clock_stats = None
+    if isinstance(clk, dict) and not clk_err and ("time_quorum" in clk or "peer_median" in clk):
+        clock_stats = {
+            "time_quorum": bool(clk.get("time_quorum")),
+            "peer_median": int(clk.get("peer_median") or 0),
+            "offset": int(clk.get("offset") or 0),
+            "blocks_seen": int(clk.get("blocks_seen") or 0),
+            "lead_over_16": int(clk.get("lead_over_16") or 0),
+            "lead_over_32": int(clk.get("lead_over_32") or 0),
+            "lead_over_48": int(clk.get("lead_over_48") or 0),
+            "lead_over_128": int(clk.get("lead_over_128") or 0),
+        }
 
     inbound = sum(1 for p in peers if isinstance(p, dict) and p.get("inbound"))
     outbound = sum(1 for p in peers if isinstance(p, dict) and not p.get("inbound"))
@@ -1230,6 +1244,7 @@ def get_daemon_info(node_cfg, timeout=6.0):
         "keypoolsize": int(wi.get("keypoolsize") or 0),
         "paytxfee": float(wi.get("paytxfee") or ni.get("paytxfee") or 0.0),
         "unlocked_until": wi.get("unlocked_until"),
+        "clock_stats": clock_stats,
         "warnings": str(ci.get("warnings") or ni.get("errors") or ni.get("warnings") or "").strip(),
     }
 
@@ -1255,13 +1270,16 @@ def poll_node_snapshot(
     ]
     tab_base = len(core_calls)
     if active_tab == "transactions":
-        core_calls.append(("listtransactions", ["*", int(tx_count or 40), 0, True]))
+        fetch_tx_n = max(200, int(tx_count or 40))
+        core_calls.append(("listtransactions", ["*", fetch_tx_n, 0, True]))
     elif active_tab == "peers":
         core_calls.append(("getpeerinfo", []))
     elif active_tab == "research":
         core_calls.append(("superblockage", []))
         core_calls.append(("explainmagnitude", []))
         core_calls.append(("listprojects", [True]))
+        core_calls.append(("getmrcinfo", []))
+        core_calls.append(("listsidestakes", ["all"]))
     elif active_tab == "polls":
         core_calls.append(("listpolls", [bool(polls_show_finished)]))
 
@@ -1334,22 +1352,31 @@ def poll_node_snapshot(
 
     blocks = []
     txs = []
+    earnings = {}
     peers = []
     research = {}
     polls = []
     if active_tab == "blocks":
         blocks = get_recent_blocks(node_cfg, summary["blocks"], count=block_count, timeout=timeout)
     elif active_tab == "transactions":
+        from core import earnings as earnings_mod
         raw_txs, _ = res.get(tab_base, ([], None))
-        txs = normalize_transactions(raw_txs)
+        all_txs = normalize_transactions(raw_txs)
+        earnings = earnings_mod.summarize_transactions(all_txs)
+        txs = all_txs[:max(40, int(tx_count or 40))]
     elif active_tab == "peers":
         raw_peers, _ = res.get(tab_base, ([], None))
         peers = normalize_peers(raw_peers)
     elif active_tab == "research":
+        from core import node_ops
         sb_age, _ = res.get(tab_base, ({}, None))
         exp_mag, _ = res.get(tab_base + 1, ([], None))
         proj_map, _ = res.get(tab_base + 2, ({}, None))
+        raw_mrc, mrc_err = res.get(tab_base + 3, (None, "unavailable"))
+        raw_ss, ss_err = res.get(tab_base + 4, (None, "unavailable"))
         research = normalize_research_data(sb_age, exp_mag, proj_map)
+        research["mrc"] = node_ops.normalize_mrc_info(None if mrc_err else raw_mrc)
+        research["sidestakes"] = [] if ss_err else node_ops.normalize_sidestakes(raw_ss)
     elif active_tab == "polls":
         raw_polls, _ = res.get(tab_base, ([], None))
         polls = enrich_polls_with_results(node_cfg, normalize_polls(raw_polls), timeout=timeout)
@@ -1359,6 +1386,8 @@ def poll_node_snapshot(
         "summary": summary,
         "blocks": blocks,
         "transactions": txs,
+        "all_transactions": all_txs if active_tab == "transactions" else [],
+        "earnings": earnings,
         "peers": peers,
         "research": research,
         "polls": polls,

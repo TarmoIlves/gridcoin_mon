@@ -6,6 +6,9 @@ SHORTCUT_SECTIONS = [
         ("← / →  (or Ctrl+← / Ctrl+→)", "Switch previous / next configured Gridcoin node"),
         ("↑ / ↓  (j / k in TUI)", "Move row selection in active table"),
         ("Enter / v", "Inspect selected Block, Tx, Peer, Project, or Poll results"),
+        ("e (on Transactions tab)", "Export transactions & Today/7d/30d earnings to CSV or JSON"),
+        ("a / x / X / b (Peers tab)", "Add peer / Disconnect / Ban / Manage Banned peers"),
+        ("M / D (Research / global)", "Manual Reward Claim (MRC) / Inspect Side-Staking splits"),
         ("V (on Polls tab)", "Cast vote on selected active poll (votebyid)"),
         ("f (on Polls tab)", "Toggle Active Only / Include Finished polls"),
         ("F5 / r", "Force immediate refresh"),
@@ -19,7 +22,8 @@ SHORTCUT_SECTIONS = [
     ]),
     ("Tools & Diagnostics", [
         ("> / Menu → RPC Console", "Interactive JSON-RPC console with redacted secret history"),
-        ("i / Menu → Daemon Info", "Backend gridcoinresearchd version, uptime, sync & update check"),
+        ("i / Menu → Daemon Info", "Backend gridcoinresearchd version, clock quorum, sync & update check"),
+        ("W / Menu → Stop Daemon", "Gracefully stop gridcoinresearchd (requires STOP confirmation)"),
     ]),
     ("debug.log Panel", [
         ("l (TUI) / Filter dropdown", "Cycle severity filter (All / Warn+Err / Errors Only)"),

@@ -144,13 +144,26 @@ class DaemonInfoDialog(Gtk.Window):
         if info.get("is_testnet"):
             self.set_title(f"Daemon Info — {info.get('node_name', 'Node')} [TESTNET]")
 
-        self._add_section("DAEMON & VERSION", [
+        daemon_rows = [
             ("Client / Version", info.get("subversion") or "gridcoinresearchd", "accent"),
             ("Protocol / Clock Offset", f"protocol {info.get('protocolversion', '-')}  •  timeoffset {int(info.get('timeoffset') or 0):+d}s", ""),
+        ]
+        clk = info.get("clock_stats")
+        if isinstance(clk, dict):
+            q_lbl = "Active (Network Quorum)" if clk.get("time_quorum") else "Local Clock Fallback (No Peer Quorum)"
+            q_cls = "status-ok" if clk.get("time_quorum") else "status-warn"
+            daemon_rows.append((
+                "Clock Quorum",
+                f"{q_lbl}  •  median {int(clk.get('peer_median') or 0):+d}s  •  "
+                f"lead>16s: {int(clk.get('lead_over_16') or 0)} / {int(clk.get('blocks_seen') or 0):,} blocks",
+                q_cls,
+            ))
+        daemon_rows.extend([
             ("Release Status", cmp_res.get("summary_line", "-"), st_cls),
             ("Latest Official Release", f"{cmp_res.get('release_name') or '-'}", ""),
             ("Daemon Warnings", info.get("warnings") or "None", "status-warn" if info.get("warnings") else "muted"),
         ])
+        self._add_section("DAEMON & VERSION", daemon_rows)
 
         chain_cls = "status-warn" if info.get("is_testnet") else "status-ok"
         chain_lbl = f"{info.get('chain', 'main').upper()} (TESTNET)" if info.get("is_testnet") else str(info.get("chain", "main")).title()

@@ -46,6 +46,8 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         self._closing = False
         self._prompted_ssh = set()
         self._last_summary = {}
+        self._last_all_txs = []
+        self._last_earnings = {}
         self._daemon_release_info = None
         self._checking_daemon_update = False
         self._daemon_update_url = daemon_update.GRIDCOIN_RELEASES_URL
@@ -161,7 +163,11 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
 
         add_hdr(col_right, "TOOLS & DIAGNOSTICS")
         add_item(col_right, "⌨ RPC Console (>)", lambda *_: self._open_rpc_console(), "Run JSON-RPC commands safely with redacted history")
-        add_item(col_right, "ℹ Daemon Info & Updates (i)", lambda *_: self._open_daemon_info(), "Inspect gridcoinresearchd version, uptime, sync & official release status")
+        add_item(col_right, "ℹ Daemon Info & Updates (i)", lambda *_: self._open_daemon_info(), "Inspect gridcoinresearchd version, clock quorum, sync & official release status")
+        add_item(col_right, "⚡ MRC Reward Claim (M)", lambda *_: self._open_mrc_dialog(), "Check MRC eligibility & submit Manual Reward Claim")
+        add_item(col_right, "⇄ Side-Staking Splits", lambda *_: self._open_sidestakes_dialog(), "Inspect active local & mandatory sidestakes")
+        add_item(col_right, "🌐 Manage Peers & Bans", lambda *_: self._open_peer_manage(), "Add/connect peers or manage banned IPs")
+        add_item(col_right, "⏻ Stop Daemon (W)", lambda *_: self._open_stop_daemon(), "Gracefully stop gridcoinresearchd (requires STOP confirmation)")
         col_right.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         add_hdr(col_right, "APPLICATION")
         add_item(col_right, "⚙ Settings (Ctrl+,)", self._open_settings, "Configure nodes, SSH tunnels, debug.log & theme")
@@ -223,9 +229,18 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         center_card.append(switcher)
 
         self.blocks_panel = BlocksPanel(on_inspect=self._inspect_block)
-        self.txs_panel = TransactionsPanel(on_inspect=self._inspect_tx)
-        self.peers_panel = PeersPanel(on_inspect=self._inspect_peer)
-        self.research_panel = ResearchPanel(on_inspect=self._inspect_project)
+        self.txs_panel = TransactionsPanel(on_inspect=self._inspect_tx, on_export=self._open_export_txs)
+        self.peers_panel = PeersPanel(
+            on_inspect=self._inspect_peer,
+            on_manage=self._open_peer_manage,
+            on_disconnect=self._on_disconnect_peer,
+            on_ban=self._on_ban_peer,
+        )
+        self.research_panel = ResearchPanel(
+            on_inspect=self._inspect_project,
+            on_mrc=self._open_mrc_dialog,
+            on_sidestakes=self._open_sidestakes_dialog,
+        )
         self.polls_panel = PollsPanel(
             on_vote=self._open_poll_vote,
             on_inspect=self._inspect_poll,
@@ -407,6 +422,15 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         if not ctrl_mod and keyval in (Gdk.KEY_i, Gdk.KEY_I):
             self._open_daemon_info()
             return True
+        if not ctrl_mod and keyval == Gdk.KEY_W:
+            self._open_stop_daemon()
+            return True
+        if not ctrl_mod and keyval == Gdk.KEY_M:
+            self._open_mrc_dialog()
+            return True
+        if not ctrl_mod and keyval in (Gdk.KEY_e, Gdk.KEY_E) and self.stack.get_visible_child_name() == "transactions":
+            self._open_export_txs("csv")
+            return True
         if keyval == Gdk.KEY_Left:
             self._switch_node(-1)
             return True
@@ -555,6 +579,66 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         from gui.gtk_wallet_dialogs import BackupWalletDialog
         node, _ = self._active_node()
         BackupWalletDialog(self, node, on_done=self._on_wallet_action_done).present()
+
+    def _open_export_txs(self, fmt="csv"):
+        from gui.gtk_ops_dialogs import ExportTransactionsDialog
+        node, _ = self._active_node()
+        ExportTransactionsDialog(
+            self,
+            self._last_all_txs,
+            self._last_earnings,
+            node_name=node.get("name") or node.get("host") or "node",
+            chain=self._last_summary.get("chain") or node.get("network") or "main",
+            fmt=fmt,
+            on_done=self._show_toast,
+        ).present()
+
+    def _open_mrc_dialog(self, *_):
+        from gui.gtk_ops_dialogs import MrcClaimDialog
+        node, _ = self._active_node()
+        MrcClaimDialog(self, node, summary=self._last_summary, on_done=self._on_wallet_action_done).present()
+
+    def _open_sidestakes_dialog(self, *_):
+        from gui.gtk_ops_dialogs import SideStakesDialog
+        node, _ = self._active_node()
+        SideStakesDialog(self, node).present()
+
+    def _open_peer_manage(self, *_):
+        from gui.gtk_ops_dialogs import PeerManageDialog
+        node, _ = self._active_node()
+        PeerManageDialog(self, node, on_changed=self._on_wallet_action_done).present()
+
+    def _on_disconnect_peer(self, peer):
+        from core import node_ops
+        node, _ = self._active_node()
+        addr = peer.get("addr") or peer.get("id")
+        if not addr:
+            return
+
+        def _worker():
+            ok, msg = node_ops.disconnect_peer(node, addr)
+            GLib.idle_add(self._on_wallet_action_done if ok else self._show_toast, msg)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_ban_peer(self, peer):
+        from core import node_ops
+        node, _ = self._active_node()
+        addr = peer.get("addr") or ""
+        if not addr:
+            return
+
+        def _worker():
+            ok, msg = node_ops.ban_peer(node, addr, duration_sec=86400)
+            GLib.idle_add(self._on_wallet_action_done if ok else self._show_toast, msg)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _open_stop_daemon(self, *_):
+        from gui.gtk_ops_dialogs import StopDaemonDialog
+        node, _ = self._active_node()
+        is_test = bool(self._last_summary.get("is_testnet")) or node.get("network") == "testnet"
+        StopDaemonDialog(self, node, is_testnet=is_test, on_stopped=self._on_wallet_action_done).present()
 
     def _prompt_ssh_secret(self, *_):
         node, _ = self._active_node()
@@ -750,7 +834,13 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             if active_tab == "blocks":
                 self.blocks_panel.update(snap.get("blocks", []), is_testnet=is_test)
             elif active_tab == "transactions":
-                self.txs_panel.update(snap.get("transactions", []))
+                self._last_all_txs = list(snap.get("all_transactions") or snap.get("transactions") or [])
+                self._last_earnings = dict(snap.get("earnings") or {})
+                self.txs_panel.update(
+                    snap.get("transactions", []),
+                    earnings_summary=self._last_earnings,
+                    is_testnet=is_test,
+                )
             elif active_tab == "peers":
                 self.peers_panel.update(snap.get("peers", []))
             elif active_tab == "research":

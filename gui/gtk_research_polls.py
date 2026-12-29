@@ -19,13 +19,32 @@ def _attach_escape(win):
 
 
 class ResearchPanel(Gtk.Box):
-    """Tab 4: Superblock summary + Whitelisted BOINC projects merged with explainmagnitude."""
+    """Tab 4: Superblock summary + MRC / Side-Staking strip + Whitelisted BOINC projects."""
 
-    def __init__(self, on_inspect=None):
+    def __init__(self, on_inspect=None, on_mrc=None, on_sidestakes=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
-        self.lbl_summary = Gtk.Label(label="Loading superblock & BOINC project whitelist...", xalign=0, wrap=True)
+        self._on_mrc = on_mrc
+        self._on_sidestakes = on_sidestakes
+
+        top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lbl_summary = Gtk.Label(
+            label="Loading superblock & BOINC project whitelist...",
+            xalign=0,
+            hexpand=True,
+            wrap=True,
+        )
         self.lbl_summary.add_css_class("muted")
-        self.append(self.lbl_summary)
+        self.btn_mrc = Gtk.Button(label="⚡ MRC Claim")
+        self.btn_mrc.add_css_class("mini-btn")
+        self.btn_mrc.set_tooltip_text("Manual Reward Claim (getmrcinfo / createmrcrequest) (M)")
+        self.btn_mrc.connect("clicked", lambda *_: self._on_mrc() if self._on_mrc else None)
+        self.btn_ss = Gtk.Button(label="⇄ Side-Stakes")
+        self.btn_ss.add_css_class("mini-btn")
+        self.btn_ss.set_tooltip_text("Inspect active local & mandatory sidestaking splits")
+        self.btn_ss.connect("clicked", lambda *_: self._on_sidestakes() if self._on_sidestakes else None)
+        for w_item in (self.lbl_summary, self.btn_mrc, self.btn_ss):
+            top_bar.append(w_item)
+        self.append(top_bar)
 
         self.table = _StickyTablePanel(
             columns=[
@@ -49,10 +68,21 @@ class ResearchPanel(Gtk.Box):
         earn_c = int(r.get("earning_project_count") or 0)
         act_c = int(r.get("active_project_count") or 0)
         tot_c = len(r.get("projects") or [])
+        mrc = r.get("mrc") if isinstance(r.get("mrc"), dict) else {}
+        ss = r.get("sidestakes") if isinstance(r.get("sidestakes"), list) else []
+        extra = ""
+        if mrc.get("available"):
+            extra += f"  •  MRC Queue: {int(mrc.get('queue_count') or 0)}"
+        if ss:
+            tot_pct = sum(float(x.get("allocation_pct") or 0.0) for x in ss)
+            extra += f"  •  Side-Stakes: {len(ss)} ({tot_pct:.1f}%)"
+            self.btn_ss.set_label(f"⇄ Side-Stakes ({len(ss)})")
+        else:
+            self.btn_ss.set_label("⇄ Side-Stakes")
         self.lbl_summary.set_text(
             f"Superblock #{sb_h:,}  •  Age: {sb_age}  •  "
             f"Whitelist: {act_c} active / {tot_c} total  •  "
-            f"Your Magnitude: {tot_mag:.2f} ({earn_c} earning project(s))"
+            f"Your Magnitude: {tot_mag:.2f} ({earn_c} earning){extra}"
         )
 
         def _build(p):
