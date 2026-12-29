@@ -11,7 +11,7 @@ import threading
 import time
 
 from core import ssh_remote, ssh_tunnel
-from core.config_manager import redact_secrets
+from core.config_manager import parse_gridcoin_conf_text, redact_secrets
 
 LOG_FILTER_MODES = ("all", "warn_err", "error")
 LOG_FILTER_LABELS = {
@@ -76,49 +76,65 @@ def resolve_local_data_dir(node_cfg):
     return default_local_data_dir(node_cfg.get("network", "mainnet"))
 
 
-def read_local_rpc_auth(node_cfg):
-    """Read local .cookie or gridcoinresearch.conf (rpcuser/rpcpassword)."""
-    base = resolve_local_data_dir(node_cfg)
-    cookie_path = os.path.join(base, ".cookie")
-    if os.path.isfile(cookie_path):
-        try:
-            with open(cookie_path, "r", encoding="utf-8", errors="ignore") as f:
-                raw = f.read().strip()
-            if ":" in raw:
-                u, p = raw.split(":", 1)
-                return u.strip(), p.strip(), ".cookie"
-        except OSError:
-            pass
+def resolve_local_data_dir_candidates(node_cfg):
+    """Return ordered data dir candidates (handles shared datadir + testnet/ subdir)."""
+    net = str(node_cfg.get("network") or "mainnet").strip().lower()
+    want_test = net in ("test", "testnet")
+    custom = (node_cfg.get("data_dir") or "").strip()
+    if custom:
+        c_exp = os.path.expanduser(custom)
+        if want_test and os.path.basename(c_exp.rstrip("/\\")).lower() != "testnet":
+            return [os.path.join(c_exp, "testnet"), c_exp]
+        return [c_exp]
+    root = default_local_data_dir("mainnet")
+    if want_test:
+        return [os.path.join(root, "testnet"), root]
+    return [root]
 
-    candidates = [os.path.join(base, "gridcoinresearch.conf")]
-    if str(node_cfg.get("network") or "").lower() == "testnet":
+
+def read_local_rpc_auth(node_cfg):
+    """Read local .cookie or section-aware gridcoinresearch.conf (rpcuser/rpcpassword)."""
+    net = str(node_cfg.get("network") or "mainnet").strip().lower()
+    want_test = net in ("test", "testnet")
+    dirs = resolve_local_data_dir_candidates(node_cfg)
+    for d in dirs:
+        cookie_path = os.path.join(d, ".cookie")
+        if os.path.isfile(cookie_path):
+            try:
+                with open(cookie_path, "r", encoding="utf-8", errors="ignore") as f:
+                    raw = f.read().strip()
+                if ":" in raw:
+                    u, p = raw.split(":", 1)
+                    return u.strip(), p.strip(), ".cookie"
+            except OSError:
+                pass
+
+    candidates = [os.path.join(d, "gridcoinresearch.conf") for d in dirs]
+    if want_test:
         parent_conf = os.path.join(default_local_data_dir("mainnet"), "gridcoinresearch.conf")
         if parent_conf not in candidates:
             candidates.append(parent_conf)
+        custom = (node_cfg.get("data_dir") or "").strip()
+        if custom:
+            c_parent = os.path.join(os.path.dirname(os.path.expanduser(custom).rstrip("/\\")), "gridcoinresearch.conf")
+            if c_parent not in candidates:
+                candidates.append(c_parent)
 
     for conf_path in candidates:
         if not os.path.isfile(conf_path):
             continue
-        user = passwd = ""
         try:
             with open(conf_path, "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    s = line.strip()
-                    if not s or s.startswith("#") or "=" not in s:
-                        continue
-                    k, v = s.split("=", 1)
-                    kl = k.strip().lower()
-                    if kl == "rpcuser":
-                        user = v.strip()
-                    elif kl == "rpcpassword":
-                        passwd = v.strip()
+                kv = parse_gridcoin_conf_text(f.read(), network=net)
         except OSError:
             continue
+        user = kv.get("rpcuser", "")
+        passwd = kv.get("rpcpassword", "")
         if user and passwd:
             return user, passwd, "gridcoinresearch.conf"
 
     raise ConnectionError(
-        f"No .cookie or rpcpassword found in {base} — ensure gridcoinresearchd is running"
+        f"No .cookie or rpcpassword found in {dirs[0]} — ensure gridcoinresearchd is running"
     )
 
 
@@ -348,9 +364,9 @@ def format_log_text(entries):
 
 
 def read_local_debug_log(node_cfg, max_lines=150):
-    base = resolve_local_data_dir(node_cfg)
-    log_path = os.path.join(base, "debug.log")
-    if not os.path.isfile(log_path):
+    dirs = resolve_local_data_dir_candidates(node_cfg)
+    log_path = next((os.path.join(d, "debug.log") for d in dirs if os.path.isfile(os.path.join(d, "debug.log"))), "")
+    if not log_path:
         return []
     try:
         size = os.path.getsize(log_path)
@@ -516,6 +532,13 @@ def _extract_block_entry(raw_blk):
         diff_val = 0.0
 
     bhash = str(raw_blk.get("hash") or "")
+    org = str(
+        claim.get("organization")
+        or raw_blk.get("organization")
+        or raw_blk.get("org")
+        or ""
+    ).strip()
+    client_ver = str(claim.get("client_version") or "").strip()
     return {
         "height": height,
         "time": int(raw_blk.get("time") or 0),
@@ -527,6 +550,8 @@ def _extract_block_entry(raw_blk):
         "research_subsidy": research_val,
         "cpid": cpid_disp,
         "magnitude": mag_val,
+        "organization": org,
+        "client_version": client_ver,
         "size": int(raw_blk.get("size") or 0),
         "version": raw_blk.get("version", ""),
         "confirmations": int(raw_blk.get("confirmations") or 0),
@@ -1080,16 +1105,25 @@ def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info,
     elif cpid.upper() == "INVESTOR":
         beacon_status = "Investor"
 
+    chain_name = str(ci.get("chain") or "main").strip()
+    is_testnet = chain_name.lower() in ("test", "testnet")
+    raw_client = str(ni.get("subversion") or ni.get("version") or "").strip().strip("/")
     return {
-        "chain": str(ci.get("chain") or "main"),
+        "chain": chain_name,
+        "is_testnet": is_testnet,
         "blocks": blocks,
         "headers": headers,
         "sync_pct": sync_pct,
         "syncing": ibd,
         "bestblockhash": str(ci.get("bestblockhash") or ""),
         "connections": int(ni.get("connections") or 0),
-        "subversion": str(ni.get("subversion") or "").strip("/"),
+        "subversion": raw_client,
         "version": ni.get("version", ""),
+        "protocolversion": int(ni.get("protocolversion") or 0),
+        "timeoffset": int(ni.get("timeoffset") or 0),
+        "walletversion": int(wi.get("walletversion") or 0),
+        "keypoolsize": int(wi.get("keypoolsize") or 0),
+        "paytxfee": float(wi.get("paytxfee") or ni.get("paytxfee") or 0.0),
         "balance": balance,
         "stake": stake,
         "unconfirmed": unconfirmed,
@@ -1111,7 +1145,92 @@ def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info,
         "magnitude": magnitude,
         "beacon_status": beacon_status,
         "beacon_age": beacon_age_days,
-        "warnings": str(ci.get("warnings") or ni.get("warnings") or "").strip(),
+        "uptime": None,
+        "uptime_str": "",
+        "auth_source": "",
+        "warnings": str(ci.get("warnings") or ni.get("errors") or ni.get("warnings") or "").strip(),
+    }
+
+
+def get_daemon_info(node_cfg, timeout=6.0):
+    """Fetch comprehensive backend daemon diagnostics (Daemon Info inspector)."""
+    calls = [
+        ("getnetworkinfo", []),
+        ("getblockchaininfo", []),
+        ("getwalletinfo", []),
+        ("superblockage", []),
+        ("getnettotals", []),
+        ("getpeerinfo", []),
+    ]
+    res = rpc_batch(node_cfg, calls, timeout=timeout)
+    ni, _ = res.get(0, ({}, None))
+    ci, _ = res.get(1, ({}, None))
+    wi, _ = res.get(2, ({}, None))
+    sb, _ = res.get(3, ({}, None))
+    nt, _ = res.get(4, ({}, None))
+    peers, _ = res.get(5, ([], None))
+
+    ni = ni if isinstance(ni, dict) else {}
+    ci = ci if isinstance(ci, dict) else {}
+    wi = wi if isinstance(wi, dict) else {}
+    sb = sb if isinstance(sb, dict) else {}
+    nt = nt if isinstance(nt, dict) else {}
+    peers = peers if isinstance(peers, list) else []
+
+    inbound = sum(1 for p in peers if isinstance(p, dict) and p.get("inbound"))
+    outbound = sum(1 for p in peers if isinstance(p, dict) and not p.get("inbound"))
+
+    auth_src = ""
+    try:
+        _u, _p, auth_src = resolve_rpc_auth(node_cfg, timeout=timeout)
+    except Exception:
+        pass
+
+    host = (node_cfg.get("host") or "127.0.0.1").strip()
+    port = int(node_cfg.get("rpc_port") or 15715)
+    if ssh_remote.is_local_host(host):
+        transport = f"Local Loopback HTTP RPC (127.0.0.1:{port})"
+    elif node_cfg.get("ssh_jump"):
+        transport = f"Encrypted SSH Tunnel via Jump ({node_cfg.get('ssh_jump')}) -> {host}:{port}"
+    else:
+        transport = f"Encrypted OpenSSH Tunnel -> {host}:{port}"
+
+    chain_name = str(ci.get("chain") or node_cfg.get("network") or "main").strip()
+    is_testnet = chain_name.lower() in ("test", "testnet")
+    sb_age = sb.get("Superblock Age")
+    raw_client = str(ni.get("subversion") or ni.get("version") or "").strip().strip("/")
+    timeoffset = int(ni.get("timeoffset") or 0)
+
+    return {
+        "node_name": node_cfg.get("name") or host,
+        "subversion": raw_client,
+        "version": ni.get("version", ""),
+        "protocolversion": int(ni.get("protocolversion") or 0),
+        "timeoffset": timeoffset,
+        "external_ip": str(ni.get("ip") or ""),
+        "chain": chain_name,
+        "is_testnet": is_testnet,
+        "blocks": int(ci.get("blocks") or 0),
+        "headers": int(ci.get("headers") or ci.get("blocks") or 0),
+        "sync_pct": round(float(ci.get("verificationprogress") or 1.0) * 100.0, 2),
+        "initialblockdownload": bool(ci.get("initialblockdownload", False)),
+        "superblock_height": int(sb.get("Superblock Block Number") or 0),
+        "superblock_age_str": fmt_duration(sb_age) if isinstance(sb_age, (int, float)) else "N/A",
+        "transport": transport,
+        "auth_source": auth_src or "unknown",
+        "connections": int(ni.get("connections") or len(peers)),
+        "inbound_peers": inbound,
+        "outbound_peers": outbound,
+        "localservices": str(ni.get("localservices") or ""),
+        "relayfee": float(ni.get("relayfee") or 0.0),
+        "bytes_recv": int(nt.get("totalbytesrecv") or 0),
+        "bytes_sent": int(nt.get("totalbytessent") or 0),
+        "walletversion": int(wi.get("walletversion") or 0),
+        "txcount": int(wi.get("txcount") or 0),
+        "keypoolsize": int(wi.get("keypoolsize") or 0),
+        "paytxfee": float(wi.get("paytxfee") or ni.get("paytxfee") or 0.0),
+        "unlocked_until": wi.get("unlocked_until"),
+        "warnings": str(ci.get("warnings") or ni.get("errors") or ni.get("warnings") or "").strip(),
     }
 
 
@@ -1134,6 +1253,7 @@ def poll_node_snapshot(
         ("getmininginfo", []),
         ("beaconstatus", []),
     ]
+    tab_base = len(core_calls)
     if active_tab == "transactions":
         core_calls.append(("listtransactions", ["*", int(tx_count or 40), 0, True]))
     elif active_tab == "peers":
@@ -1206,6 +1326,11 @@ def poll_node_snapshot(
     beacon_info, _ = res.get(5, ({}, None))
 
     summary = _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info, beacon_info)
+    try:
+        _u, _p, auth_src = resolve_rpc_auth(node_cfg, timeout=timeout)
+        summary["auth_source"] = auth_src
+    except Exception:
+        pass
 
     blocks = []
     txs = []
@@ -1215,18 +1340,18 @@ def poll_node_snapshot(
     if active_tab == "blocks":
         blocks = get_recent_blocks(node_cfg, summary["blocks"], count=block_count, timeout=timeout)
     elif active_tab == "transactions":
-        raw_txs, _ = res.get(6, ([], None))
+        raw_txs, _ = res.get(tab_base, ([], None))
         txs = normalize_transactions(raw_txs)
     elif active_tab == "peers":
-        raw_peers, _ = res.get(6, ([], None))
+        raw_peers, _ = res.get(tab_base, ([], None))
         peers = normalize_peers(raw_peers)
     elif active_tab == "research":
-        sb_age, _ = res.get(6, ({}, None))
-        exp_mag, _ = res.get(7, ([], None))
-        proj_map, _ = res.get(8, ({}, None))
+        sb_age, _ = res.get(tab_base, ({}, None))
+        exp_mag, _ = res.get(tab_base + 1, ([], None))
+        proj_map, _ = res.get(tab_base + 2, ({}, None))
         research = normalize_research_data(sb_age, exp_mag, proj_map)
     elif active_tab == "polls":
-        raw_polls, _ = res.get(6, ([], None))
+        raw_polls, _ = res.get(tab_base, ([], None))
         polls = enrich_polls_with_results(node_cfg, normalize_polls(raw_polls), timeout=timeout)
 
     return {

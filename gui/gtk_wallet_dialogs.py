@@ -202,7 +202,9 @@ class ReceiveAddressDialog(Gtk.Window):
 
     def __init__(self, parent, node_cfg, on_toast=None):
         w, h = scale_dialog_size(parent, 700, 480)
-        super().__init__(title="Receive GRC — Addresses", transient_for=parent, modal=True, default_width=w, default_height=h)
+        is_test = (node_cfg or {}).get("network") == "testnet"
+        title = "Receive tGRC — Addresses [TESTNET]" if is_test else "Receive GRC — Addresses"
+        super().__init__(title=title, transient_for=parent, modal=True, default_width=w, default_height=h)
         self.set_titlebar(Gtk.HeaderBar())
         style_dialog_window(self, parent)
         _attach_escape(self)
@@ -321,7 +323,10 @@ class SendGrcDialog(Gtk.Window):
 
     def __init__(self, parent, node_cfg, summary, on_sent=None, on_open_unlock=None):
         w, _ = scale_dialog_size(parent, 560, -1)
-        super().__init__(title="Send GRC", transient_for=parent, modal=True, default_width=w)
+        is_test = bool((summary or {}).get("is_testnet")) or (node_cfg or {}).get("network") == "testnet"
+        self._is_testnet = is_test
+        title = "Send tGRC [TESTNET]" if is_test else "Send GRC"
+        super().__init__(title=title, transient_for=parent, modal=True, default_width=w)
         self.set_titlebar(Gtk.HeaderBar())
         style_dialog_window(self, parent)
         _attach_escape(self)
@@ -443,7 +448,14 @@ class SendGrcDialog(Gtk.Window):
         return False
 
     def _open_confirm(self, addr, amt, comment, comment_to):
-        dlg = Gtk.Window(title="Confirm GRC Transfer", transient_for=self, modal=True, default_width=500)
+        unit = "tGRC" if self._is_testnet else "GRC"
+        net_lbl = "TESTNET" if self._is_testnet else "Mainnet"
+        dlg = Gtk.Window(
+            title=f"Confirm {unit} Transfer" + (" [TESTNET]" if self._is_testnet else ""),
+            transient_for=self,
+            modal=True,
+            default_width=500,
+        )
         dlg.set_titlebar(Gtk.HeaderBar())
         style_dialog_window(dlg, self)
         _attach_escape(dlg)
@@ -462,8 +474,9 @@ class SendGrcDialog(Gtk.Window):
         b.append(lbl_w)
 
         details = (
+            f"Network:    {net_lbl}\n"
             f"Recipient:  {addr}\n"
-            f"Amount:     {amt:.8f} GRC\n"
+            f"Amount:     {amt:.8f} {unit}\n"
             + (f"Comment:    {comment}\n" if comment else "")
             + (f"To label:   {comment_to}\n" if comment_to else "")
         )
@@ -516,7 +529,9 @@ class BeaconDialog(Gtk.Window):
 
     def __init__(self, parent, node_cfg, on_done=None):
         w, h = scale_dialog_size(parent, 640, 480)
-        super().__init__(title="Researcher Beacon Status", transient_for=parent, modal=True, default_width=w, default_height=h)
+        is_test = (node_cfg or {}).get("network") == "testnet"
+        title = "Researcher Beacon Status [TESTNET]" if is_test else "Researcher Beacon Status"
+        super().__init__(title=title, transient_for=parent, modal=True, default_width=w, default_height=h)
         self.set_titlebar(Gtk.HeaderBar())
         style_dialog_window(self, parent)
         _attach_escape(self)

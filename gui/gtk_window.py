@@ -7,8 +7,8 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk
 
-from core import config_manager, gridcoin_rpc, ssh_remote, ssh_tunnel
-from core.version import APP_VERSION
+from core import config_manager, daemon_update, gridcoin_rpc, ssh_remote, ssh_tunnel
+from core.version import APP_VERSION, open_url
 from gui.gtk_dialogs import AboutDialog, DetailInspectorDialog, HelpDialog, SshSecretDialog
 from gui.gtk_log import DebugLogPanel
 from gui.gtk_research_polls import PollVoteDialog, PollsPanel, ResearchPanel
@@ -16,13 +16,6 @@ from gui.gtk_settings import SettingsDialog
 from gui.gtk_tabs import BlocksPanel, PeersPanel, TransactionsPanel
 from gui.gtk_theme import PRESET_THEMES, build_css, load_css_provider, resolve_theme
 from gui.gtk_wallet import WalletSummaryPanel
-from gui.gtk_wallet_dialogs import (
-    BackupWalletDialog,
-    BeaconDialog,
-    ReceiveAddressDialog,
-    SendGrcDialog,
-    WalletUnlockDialog,
-)
 
 
 class GridcoinMonitorWindow(Gtk.ApplicationWindow):
@@ -53,6 +46,10 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         self._closing = False
         self._prompted_ssh = set()
         self._last_summary = {}
+        self._daemon_release_info = None
+        self._checking_daemon_update = False
+        self._daemon_update_url = daemon_update.GRIDCOIN_RELEASES_URL
+        self._daemon_update_ver = ""
 
         settings = Gtk.Settings.get_default()
         if settings is not None:
@@ -83,10 +80,12 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         lbl_ver.add_css_class("muted")
         title_box.append(lbl_title)
         title_box.append(lbl_ver)
+        self.lbl_hdr_testnet = Gtk.Label(label="TESTNET", visible=False)
+        self.lbl_hdr_testnet.add_css_class("testnet-pill")
         self.lbl_stats = Gtk.Label(label="Connecting...")
         self.lbl_toast = Gtk.Label(label="", visible=False)
         self.lbl_toast.add_css_class("theme-toast")
-        for w_l in (title_box, self.lbl_stats, self.lbl_toast):
+        for w_l in (title_box, self.lbl_hdr_testnet, self.lbl_stats, self.lbl_toast):
             left_box.append(w_l)
         header.pack_start(left_box)
 
@@ -160,14 +159,18 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         add_item(col_left, "🗳 Polls & Voting (5)", lambda *_: self.stack.set_visible_child_name("polls"))
         add_item(col_left, "🔑 Unlock SSH Auth", lambda *_: self._prompt_ssh_secret())
 
+        add_hdr(col_right, "TOOLS & DIAGNOSTICS")
+        add_item(col_right, "⌨ RPC Console (>)", lambda *_: self._open_rpc_console(), "Run JSON-RPC commands safely with redacted history")
+        add_item(col_right, "ℹ Daemon Info & Updates (i)", lambda *_: self._open_daemon_info(), "Inspect gridcoinresearchd version, uptime, sync & official release status")
+        col_right.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         add_hdr(col_right, "APPLICATION")
-        add_item(col_right, "⚙ App Preferences (Ctrl+,)", self._open_settings, "Configure nodes, SSH tunnels, debug.log & theme")
+        add_item(col_right, "⚙ Settings (Ctrl+,)", self._open_settings, "Configure nodes, SSH tunnels, debug.log & theme")
         add_item(col_right, "🎨 Cycle Color Theme (t)", lambda *_: self._cycle_theme())
         add_item(col_right, "? Help & Shortcuts (F1)", self._open_help)
         add_item(col_right, "⚡ About Gridcoin Monitor", self._open_about)
 
         btn_menu = Gtk.MenuButton(label="☰", popover=self._menu_popover)
-        btn_menu.set_tooltip_text("Menu, Preferences & Help")
+        btn_menu.set_tooltip_text("Menu, Tools, Settings & Help")
 
         for w_r in (btn_refresh, self.btn_prev, self.dd_node, self.btn_next, btn_menu):
             right_box.append(w_r)
@@ -185,6 +188,25 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         self._modal_scrim.set_can_target(False)
         self._root_overlay.add_overlay(self._modal_scrim)
         self.set_child(self._root_overlay)
+
+        # Optional Daemon Update Banner (Leisure / MANDATORY)
+        self.daemon_update_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, visible=False)
+        self.daemon_update_banner.add_css_class("update-banner-leisure")
+        self.lbl_daemon_update = Gtk.Label(label="", xalign=0, hexpand=True, wrap=True)
+        btn_du_open = Gtk.Button(label="Open Release")
+        btn_du_open.add_css_class("suggested-action")
+        btn_du_open.add_css_class("mini-btn")
+        btn_du_open.connect("clicked", lambda *_: open_url(self._daemon_update_url))
+        btn_du_info = Gtk.Button(label="ℹ Details")
+        btn_du_info.add_css_class("mini-btn")
+        btn_du_info.connect("clicked", lambda *_: self._open_daemon_info())
+        self.btn_du_dismiss = Gtk.Button(label="✕")
+        self.btn_du_dismiss.add_css_class("mini-btn")
+        self.btn_du_dismiss.set_tooltip_text("Dismiss notice for this Gridcoin daemon version")
+        self.btn_du_dismiss.connect("clicked", self._on_dismiss_daemon_update)
+        for widget in (self.lbl_daemon_update, btn_du_info, btn_du_open, self.btn_du_dismiss):
+            self.daemon_update_banner.append(widget)
+        main_box.append(self.daemon_update_banner)
 
         # Top: Wallet & Node Overview
         self.wallet_panel = WalletSummaryPanel(
@@ -379,6 +401,12 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         if not ctrl_mod and keyval == Gdk.KEY_K:
             self._open_backup()
             return True
+        if not ctrl_mod and keyval == Gdk.KEY_greater:
+            self._open_rpc_console()
+            return True
+        if not ctrl_mod and keyval in (Gdk.KEY_i, Gdk.KEY_I):
+            self._open_daemon_info()
+            return True
         if keyval == Gdk.KEY_Left:
             self._switch_node(-1)
             return True
@@ -408,7 +436,9 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         AboutDialog(self).present()
 
     def _on_wallet_quick_action(self, action):
-        if action == "unlock":
+        if action == "daemon_info":
+            self._open_daemon_info()
+        elif action == "unlock":
             self._open_wallet_unlock()
         elif action == "receive":
             self._open_receive()
@@ -424,15 +454,89 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             self._show_toast(toast_msg)
         self._poll_async()
 
+    def _open_rpc_console(self, *_):
+        from gui.gtk_console import RpcConsoleDialog
+        node, _ = self._active_node()
+        is_test = bool(self._last_summary.get("is_testnet")) or node.get("network") == "testnet"
+        RpcConsoleDialog(self, node, is_testnet=is_test).present()
+
+    def _open_daemon_info(self, *_):
+        from gui.gtk_daemon_info import DaemonInfoDialog
+        node, _ = self._active_node()
+        DaemonInfoDialog(
+            self,
+            node,
+            release_info=self._daemon_release_info,
+            on_release_checked=self._on_daemon_release_fetched,
+        ).present()
+
+    def _check_daemon_update_async(self, force=False):
+        if self._checking_daemon_update or not self.cfg.get("check_daemon_updates", True):
+            return
+        self._checking_daemon_update = True
+
+        def _worker():
+            rel = daemon_update.fetch_latest_gridcoin_release(force=force, timeout=6.0)
+            GLib.idle_add(self._on_daemon_release_fetched, rel)
+
+        threading.Thread(target=_worker, name="gridcoin-daemon-update", daemon=True).start()
+
+    def _on_daemon_release_fetched(self, rel):
+        self._checking_daemon_update = False
+        if isinstance(rel, dict) and rel.get("ok"):
+            self._daemon_release_info = dict(rel)
+            self._refresh_daemon_update_banner()
+        return False
+
+    def _refresh_daemon_update_banner(self):
+        if not self.cfg.get("check_daemon_updates", True) or not self._last_summary or not self._daemon_release_info:
+            self.daemon_update_banner.set_visible(False)
+            return
+        cmp_res = daemon_update.compare_daemon_to_release(self._last_summary, self._daemon_release_info)
+        if not cmp_res.get("update_available"):
+            self.daemon_update_banner.set_visible(False)
+            return
+        ver = cmp_res.get("latest_version") or ""
+        is_mandatory = cmp_res.get("status") == "mandatory_update"
+        if not is_mandatory and ver and ver == str(self.cfg.get("dismissed_daemon_version") or ""):
+            self.daemon_update_banner.set_visible(False)
+            return
+        self._daemon_update_ver = ver
+        self._daemon_update_url = cmp_res.get("release_url") or daemon_update.GRIDCOIN_RELEASES_URL
+        self.daemon_update_banner.remove_css_class("update-banner-leisure")
+        self.daemon_update_banner.remove_css_class("update-banner-mandatory")
+        self.lbl_daemon_update.remove_css_class("accent")
+        self.lbl_daemon_update.remove_css_class("status-err")
+        if is_mandatory:
+            self.daemon_update_banner.add_css_class("update-banner-mandatory")
+            self.lbl_daemon_update.add_css_class("status-err")
+            self.lbl_daemon_update.set_text(f"⚠ {cmp_res['summary_line']} — upgrade required!")
+            self.btn_du_dismiss.set_visible(False)
+        else:
+            self.daemon_update_banner.add_css_class("update-banner-leisure")
+            self.lbl_daemon_update.add_css_class("accent")
+            self.lbl_daemon_update.set_text(f"⬆ {cmp_res['summary_line']}")
+            self.btn_du_dismiss.set_visible(True)
+        self.daemon_update_banner.set_visible(True)
+
+    def _on_dismiss_daemon_update(self, *_):
+        if self._daemon_update_ver:
+            self.cfg["dismissed_daemon_version"] = self._daemon_update_ver
+            config_manager.save_config(self.cfg)
+        self.daemon_update_banner.set_visible(False)
+
     def _open_wallet_unlock(self, *_):
+        from gui.gtk_wallet_dialogs import WalletUnlockDialog
         node, _ = self._active_node()
         WalletUnlockDialog(self, node, self._last_summary, on_done=self._on_wallet_action_done).present()
 
     def _open_receive(self, *_):
+        from gui.gtk_wallet_dialogs import ReceiveAddressDialog
         node, _ = self._active_node()
         ReceiveAddressDialog(self, node, on_toast=self._show_toast).present()
 
     def _open_send(self, *_):
+        from gui.gtk_wallet_dialogs import SendGrcDialog
         node, _ = self._active_node()
         SendGrcDialog(
             self,
@@ -443,10 +547,12 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         ).present()
 
     def _open_beacon(self, *_):
+        from gui.gtk_wallet_dialogs import BeaconDialog
         node, _ = self._active_node()
         BeaconDialog(self, node, on_done=self._on_wallet_action_done).present()
 
     def _open_backup(self, *_):
+        from gui.gtk_wallet_dialogs import BackupWalletDialog
         node, _ = self._active_node()
         BackupWalletDialog(self, node, on_done=self._on_wallet_action_done).present()
 
@@ -476,6 +582,8 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             ("Research Subsidy", f"{float(b.get('research_subsidy') or 0.0):.8f}"),
             ("CPID", b.get("cpid", "-")),
             ("Magnitude", f"{float(b.get('magnitude') or 0.0):.2f}"),
+            ("Organization (org)", b.get("organization") or "-"),
+            ("Staker Client", b.get("client_version") or "-"),
             ("Size", gridcoin_rpc.fmt_bytes(b.get("size", 0))),
             ("Hash", b.get("hash", "")),
             ("Previous Hash", b.get("prev_hash", "")),
@@ -600,6 +708,10 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
 
         if err_msg or not snap or not snap.get("online", True):
             shown_err = err_msg or (snap or {}).get("error") or "Unable to connect"
+            is_test = node_snap.get("network") == "testnet"
+            self.lbl_hdr_testnet.set_visible(is_test)
+            self.set_title(f"Gridcoin Monitor v{APP_VERSION} [TESTNET]" if is_test else f"Gridcoin Monitor v{APP_VERSION}")
+            self.daemon_update_banner.set_visible(False)
             self.lbl_stats.set_text(f"{node_snap.get('name', 'Node')} • Offline")
             self.wallet_panel.show_offline(node_snap, shown_err, auth_required=auth_required)
             self.log_panel.update(
@@ -619,14 +731,24 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         else:
             s = snap["summary"]
             self._last_summary = dict(s)
+            is_test = bool(s.get("is_testnet")) or node_snap.get("network") == "testnet"
+            self.lbl_hdr_testnet.set_visible(is_test)
+            self.set_title(f"Gridcoin Monitor v{APP_VERSION} [TESTNET]" if is_test else f"Gridcoin Monitor v{APP_VERSION}")
             stk_lbl = "● Staking" if s.get("staking") else ("⏳ Syncing" if s.get("syncing") else "○ Idle")
             self.lbl_stats.set_text(
                 f"{str(s.get('chain', 'main')).title()}  •  Block {s.get('blocks', 0):,}  •  "
                 f"{s.get('connections', 0)} peers  •  {stk_lbl}"
             )
             self.wallet_panel.update(node_snap, s)
+            if self.cfg.get("check_daemon_updates", True):
+                if self._daemon_release_info is None:
+                    self._check_daemon_update_async(force=False)
+                else:
+                    self._refresh_daemon_update_banner()
+            else:
+                self.daemon_update_banner.set_visible(False)
             if active_tab == "blocks":
-                self.blocks_panel.update(snap.get("blocks", []))
+                self.blocks_panel.update(snap.get("blocks", []), is_testnet=is_test)
             elif active_tab == "transactions":
                 self.txs_panel.update(snap.get("transactions", []))
             elif active_tab == "peers":

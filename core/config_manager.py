@@ -140,6 +140,8 @@ DEFAULT_CONFIG = {
     "window_width": DEFAULT_WINDOW_WIDTH,
     "window_height": DEFAULT_WINDOW_HEIGHT,
     "window_maximized": False,
+    "check_daemon_updates": True,
+    "dismissed_daemon_version": "",
     "theme": {
         "preset": "Xed Cobalt",
         "bg_hex": "#001b33",
@@ -173,6 +175,53 @@ def normalize_node(raw):
         base["rpc_user"] = str(raw.get("rpc_user") or "").strip()
         base["rpc_password"] = str(raw.get("rpc_password") or "")
     return base
+
+
+def parse_gridcoin_conf_text(text, network="mainnet"):
+    """Parse gridcoinresearch.conf with INI section awareness ([main] vs [test]/[testnet]).
+
+    Top-level (global) options apply to both networks, while section-specific keys
+    override only their matching network so shared mainnet/testnet configs never collide.
+    Returns dict mapping lowercase key -> last matching value (and '_lists' for multi-value keys).
+    """
+    want_test = str(network or "mainnet").strip().lower() in ("test", "testnet")
+    global_kv = {}
+    section_kv = {}
+    global_lists = {}
+    section_lists = {}
+    cur_section = ""
+
+    for raw_line in (text or "").splitlines():
+        s = raw_line.strip()
+        if not s or s.startswith("#") or s.startswith(";"):
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            cur_section = s[1:-1].strip().lower()
+            continue
+        if "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        kl = k.strip().lower()
+        val = v.strip()
+        if not kl:
+            continue
+        if not cur_section:
+            global_kv[kl] = val
+            global_lists.setdefault(kl, []).append(val)
+        elif want_test and cur_section in ("test", "testnet"):
+            section_kv[kl] = val
+            section_lists.setdefault(kl, []).append(val)
+        elif (not want_test) and cur_section in ("main", "mainnet"):
+            section_kv[kl] = val
+            section_lists.setdefault(kl, []).append(val)
+
+    merged = dict(global_kv)
+    merged.update(section_kv)
+    lists = {k: list(v) for k, v in global_lists.items()}
+    for k, v in section_lists.items():
+        lists[k] = list(v)
+    merged["_lists"] = lists
+    return merged
 
 
 def load_config(path=None):

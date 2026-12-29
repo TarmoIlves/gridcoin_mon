@@ -14,15 +14,17 @@ from cli.terminal_dialogs import (
     prompt_log_search,
     prompt_poll_vote,
     prompt_receive_addresses,
+    prompt_rpc_console,
     prompt_send_grc,
     prompt_settings,
     prompt_ssh_secret,
     prompt_wallet_unlock,
+    show_daemon_info,
     show_detail_inspector,
     show_help_view,
 )
 from cli.terminal_views import TABS, build_dashboard
-from core import config_manager, gridcoin_rpc, ssh_remote, ssh_tunnel
+from core import config_manager, daemon_update, gridcoin_rpc, ssh_remote, ssh_tunnel
 from core.themes import PRESET_THEMES
 
 
@@ -72,8 +74,27 @@ def main():
         "polling": False,
         "poll_seq": 0,
         "last_poll": 0.0,
+        "release_info": None,
+        "rel_checking": False,
     }
     prompted_ssh = set()
+
+    def trigger_daemon_release_check():
+        if not cfg.get("check_daemon_updates", True):
+            return
+        with state_lock:
+            if state["rel_checking"] or state["release_info"] is not None:
+                return
+            state["rel_checking"] = True
+
+        def _rel_worker():
+            rel = daemon_update.fetch_latest_gridcoin_release(force=False, timeout=6.0)
+            with state_lock:
+                if rel and rel.get("ok"):
+                    state["release_info"] = rel
+                state["rel_checking"] = False
+
+        threading.Thread(target=_rel_worker, name="gridcoin-tui-upd", daemon=True).start()
 
     def active_node():
         nodes = cfg.get("nodes") or [config_manager.default_node()]
@@ -145,9 +166,16 @@ def main():
                 auth_req = state["auth_req"]
                 last_poll = state["last_poll"]
                 polling = state["polling"]
+                rel_info = state["release_info"]
 
             if not polling and (now - last_poll) >= interval:
                 trigger_poll()
+            if snap and snap.get("online") and cfg.get("check_daemon_updates", True) and rel_info is None:
+                trigger_daemon_release_check()
+
+            daemon_upd = None
+            if snap and snap.get("online") and rel_info and cfg.get("check_daemon_updates", True):
+                daemon_upd = daemon_update.compare_daemon_to_release(snap.get("summary", {}), rel_info)
 
             if auth_req:
                 node, _ = active_node()
@@ -181,6 +209,7 @@ def main():
                 log_filter=gridcoin_rpc.LOG_FILTER_MODES[log_filter_idx],
                 log_query=log_query,
                 polls_show_finished=polls_show_finished,
+                daemon_update_info=daemon_upd,
                 status_toast=toast,
                 term_width=tw,
                 term_height=th,
@@ -340,6 +369,23 @@ def main():
                 last_frame = ""
                 if msg:
                     toast, toast_until = msg[:40], time.monotonic() + 3.0
+            elif action == "RPC_CONSOLE":
+                node, _ = active_node()
+                is_test = bool(((snap or {}).get("summary") or {}).get("is_testnet")) or node.get("network") == "testnet"
+                term.leave()
+                prompt_rpc_console(node, is_testnet=is_test)
+                term.enter()
+                last_frame = ""
+                trigger_poll()
+            elif action == "DAEMON_INFO":
+                node, _ = active_node()
+                term.leave()
+                new_rel = show_daemon_info(node, release_info=rel_info)
+                term.enter()
+                last_frame = ""
+                if isinstance(new_rel, dict) and new_rel.get("ok"):
+                    with state_lock:
+                        state["release_info"] = new_rel
             elif action == "HELP":
                 term.leave()
                 show_help_view()

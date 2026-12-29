@@ -62,8 +62,8 @@ def _render_wallet_section(node_cfg, snap, err_msg, auth_required, inner, pal):
 
     s = snap["summary"]
     col_tag = 11
-    c1 = 22 if inner >= 100 else 19
-    c2 = 20 if inner >= 100 else 18
+    c1 = 22 if inner >= 100 else 21
+    c2 = 20 if inner >= 100 else 17
     c3 = 18 if inner >= 100 else 16
     show_c4 = inner >= (col_tag + c1 + c2 + c3 + 9 + 20)
     show_c5 = inner >= (col_tag + c1 + c2 + c3 + 12 + 23 + 15)
@@ -86,16 +86,18 @@ def _render_wallet_section(node_cfg, snap, err_msg, auth_required, inner, pal):
         return parts[0] + sep.join(parts[1:])
 
     # Row 1: WALLET (Balances)
+    is_test = bool(s.get("is_testnet")) or (node_cfg or {}).get("network") == "testnet"
+    unit = "tGRC" if is_test else "GRC"
     unconf_tot = float(s.get("unconfirmed", 0.0)) + float(s.get("immature", 0.0))
     pending = float(s.get("pending_reward", 0.0))
     pend_col = pal["ok"] if pending > 0 else GRAY
     w_cols = [
-        _kv("TOTAL:", 6, f"{BOLD}{pal['text']}{gridcoin_rpc.fmt_grc(s.get('total', 0.0), 2)} GRC{RESET}"),
+        _kv("TOTAL:", 6, f"{BOLD}{pal['text']}{gridcoin_rpc.fmt_grc(s.get('total', 0.0), 2)} {unit}{RESET}"),
         _kv("AVAIL:", 6, f"{CYAN}{gridcoin_rpc.fmt_grc(s.get('balance', 0.0), 2)}{RESET}"),
         _kv("STAKE:", 7, f"{YELLOW}{gridcoin_rpc.fmt_grc(s.get('stake', 0.0), 2)}{RESET}"),
     ]
     if show_c4:
-        w_cols.append(_kv("PENDING:", 8, f"{BOLD}{pend_col}{gridcoin_rpc.fmt_grc(pending, 2)} GRC{RESET}"))
+        w_cols.append(_kv("PENDING:", 8, f"{BOLD}{pend_col}{gridcoin_rpc.fmt_grc(pending, 2)} {unit}{RESET}"))
     if show_c5:
         u_col = YELLOW if unconf_tot > 0 else GRAY
         w_cols.append(_kv("UNCONF:", 7, f"{u_col}{gridcoin_rpc.fmt_grc(unconf_tot, 2)}{RESET}"))
@@ -161,32 +163,62 @@ def _render_wallet_section(node_cfg, snap, err_msg, auth_required, inner, pal):
     # Compact wallet action bar matching boinc-watch button style
     lk_btn = "U: Lock" if lk_st in ("staking", "unlocked") else "U: Unlock"
     act_bar = (
-        f"{BOLD}{CYAN}[ {lk_btn} ]{RESET}  "
-        f"{BOLD}{CYAN}[ R: Receive ]{RESET}  "
-        f"{BOLD}{CYAN}[ S: Send GRC ]{RESET}  "
-        f"{BOLD}{CYAN}[ B: Beacon ]{RESET}  "
-        f"{BOLD}{CYAN}[ K: Backup ]{RESET}"
+        f"{BOLD}{CYAN}[ {lk_btn} ]{RESET} "
+        f"{BOLD}{CYAN}[ R: Receive ]{RESET} "
+        f"{BOLD}{CYAN}[ S: Send ]{RESET} "
+        f"{BOLD}{CYAN}[ B: Beacon ]{RESET} "
+        f"{BOLD}{CYAN}[ K: Backup ]{RESET} "
+        f"{BOLD}{CYAN}[ >: RPC ]{RESET} "
+        f"{BOLD}{CYAN}[ i: Daemon ]{RESET}"
     )
-    out.append(act_bar)
+    out.append(truncate_ansi(act_bar, inner))
     return out
 
 
-def _render_blocks_table(blocks, sel_idx, max_rows, inner, pal):
-    show_hash = inner >= 98
-    show_cpid = inner >= 84
-    cols = [
-        ("HEIGHT", 10, "right"),
-        ("AGE", 9, "left"),
-        ("TYPE", 10, "left"),
-        ("TXS", 4, "right"),
-        ("DIFF", 9, "right"),
-        ("MINT", 10, "right"),
-    ]
-    if show_cpid:
-        cols.append(("CPID/MAG", 15, "left"))
-    fixed = sum(w for _, w, _ in cols) + 2 + len(cols)
-    if show_hash:
-        cols.append(("HASH", max(14, inner - fixed), "left"))
+def _render_blocks_table(blocks, sel_idx, max_rows, inner, pal, is_testnet=False):
+    if is_testnet:
+        # Mandatory ORG column on testnet so staker identity (claim.organization) is always visible
+        show_cpid = inner >= 104
+        show_hash = inner >= 122
+        cols = [
+            ("HEIGHT", 9, "right"),
+            ("AGE", 8, "left"),
+            ("TYPE", 9, "left"),
+            ("TXS", 3, "right"),
+            ("DIFF", 8, "right"),
+            ("MINT", 8, "right"),
+        ]
+        fixed_pre = sum(w for _, w, _ in cols) + 2 + len(cols)
+        if show_cpid and show_hash:
+            org_w = min(24, max(16, inner - fixed_pre - 15 - 18 - 3))
+            cols.append(("ORG", org_w, "left"))
+            cols.append(("CPID/MAG", 14, "left"))
+            fixed_all = sum(w for _, w, _ in cols) + 2 + len(cols)
+            cols.append(("HASH", max(14, inner - fixed_all), "left"))
+        elif show_cpid:
+            org_w = min(26, max(16, inner - fixed_pre - 15 - 2))
+            cols.append(("ORG", org_w, "left"))
+            fixed_all = sum(w for _, w, _ in cols) + 2 + len(cols)
+            cols.append(("CPID/MAG", max(13, inner - fixed_all), "left"))
+        else:
+            org_w = max(14, inner - fixed_pre)
+            cols.append(("ORG", org_w, "left"))
+    else:
+        show_hash = inner >= 98
+        show_cpid = inner >= 84
+        cols = [
+            ("HEIGHT", 10, "right"),
+            ("AGE", 9, "left"),
+            ("TYPE", 10, "left"),
+            ("TXS", 4, "right"),
+            ("DIFF", 9, "right"),
+            ("MINT", 10, "right"),
+        ]
+        if show_cpid:
+            cols.append(("CPID/MAG", 15, "left"))
+        fixed = sum(w for _, w, _ in cols) + 2 + len(cols)
+        if show_hash:
+            cols.append(("HASH", max(14, inner - fixed), "left"))
 
     hdr = "  " + " ".join(pad_ansi(f"{BOLD}{pal['muted']}{t}{RESET}", w, al) for t, w, al in cols)
     out = [(hdr, "")]
@@ -213,6 +245,9 @@ def _render_blocks_table(blocks, sel_idx, max_rows, inner, pal):
             f"{float(b.get('difficulty') or 0.0):.3f}",
             f"{pal['ok']}{mint:,.2f}{RESET}" if mint > 0 else f"{pal['muted']}-{RESET}",
         ]
+        if is_testnet:
+            org = b.get("organization") or "-"
+            vals.append(f"{CYAN}{org}{RESET}" if org != "-" else f"{pal['muted']}-{RESET}")
         if show_cpid:
             cp = b.get("cpid") or "-"
             mg = float(b.get("magnitude") or 0.0)
@@ -435,6 +470,7 @@ def build_dashboard(
     log_filter="all",
     log_query="",
     polls_show_finished=False,
+    daemon_update_info=None,
     status_toast="",
     term_width=100,
     term_height=32,
@@ -454,18 +490,36 @@ def build_dashboard(
     lines = [box_top(w, bc, bg)]
 
     # Header bar
-    subver = ((snap or {}).get("summary") or {}).get("subversion") or ""
-    sub_txt = f"  {GRAY}({subver}){RESET}" if subver else ""
-    left_hdr = f"{BOLD}{pal['accent']}GRIDCOIN MONITOR{RESET} {GRAY}v{APP_VERSION}{RESET}{sub_txt}"
+    summary = (snap or {}).get("summary") or {}
+    subver = summary.get("subversion") or ""
+    up_s = summary.get("uptime_str") or ""
+    is_test = bool(summary.get("is_testnet")) or node.get("network") == "testnet"
+    test_tag = f" {BOLD}{YELLOW}[TESTNET]{RESET}" if is_test else ""
+    if subver and up_s and inner >= 100:
+        sub_txt = f"  {GRAY}({subver} • Up {up_s}){RESET}"
+    elif subver:
+        sub_txt = f"  {GRAY}({subver}){RESET}"
+    else:
+        sub_txt = ""
+    left_hdr = f"{BOLD}{pal['accent']}GRIDCOIN MONITOR{RESET} {GRAY}v{APP_VERSION}{RESET}{test_tag}{sub_txt}"
     if status_toast:
         left_hdr += f"  {BOLD}{pal['ok']}[{status_toast}]{RESET}"
     node_badge = f"{BOLD}{WHITE}{node.get('name', 'Node')}{RESET} {GRAY}[{n_idx + 1}/{len(nodes)}]{RESET}"
     gap = max(1, inner - visible_len(left_hdr) - visible_len(node_badge))
-    lines.append(box_row(left_hdr + (" " * gap) + node_badge, w, bc, bg))
+    lines.append(box_row(truncate_ansi(left_hdr, max(20, inner - visible_len(node_badge) - 1)) + (" " * gap) + node_badge, w, bc, bg))
 
     # Compact shortcuts sub-line
-    hints = f"{GRAY}[1-5]Tabs [↑↓]Sel [Enter]Inspect [←→]Node [s]Prefs [t]Theme [r]Refresh [?]Help [q]Quit{RESET}"
-    lines.append(box_row(hints, w, bc, bg))
+    hints = f"{GRAY}[1-5]Tabs [↑↓]Sel [Enter]Info [i]Daemon [>]RPC [←→]Node [s]Settings [t]Theme [?]Help [q]Quit{RESET}"
+    lines.append(box_row(truncate_ansi(hints, inner), w, bc, bg))
+
+    # Optional Daemon Update Notice line (Leisure / MANDATORY)
+    if isinstance(daemon_update_info, dict) and daemon_update_info.get("update_available"):
+        is_mand = daemon_update_info.get("status") == "mandatory_update"
+        u_col = f"{BOLD}{pal['err']}" if is_mand else f"{BOLD}{pal['accent']}"
+        u_pfx = "! " if is_mand else "^ "
+        u_line = f"{u_col}{truncate_ansi(u_pfx + (daemon_update_info.get('summary_line') or '') + '  (press i)', inner)}{RESET}"
+        lines.append(box_row(u_line, w, bc, bg))
+
     lines.append(box_sep(w, bc, bg))
 
     # Top: Structured Wallet / Staking / POR section
@@ -498,7 +552,9 @@ def build_dashboard(
 
     tab_key = TABS[active_tab_idx][0]
     if tab_key == "blocks":
-        t_rows = _render_blocks_table((snap or {}).get("blocks", []), sel_idx, table_max_rows, inner, pal)
+        t_rows = _render_blocks_table(
+            (snap or {}).get("blocks", []), sel_idx, table_max_rows, inner, pal, is_testnet=is_test
+        )
     elif tab_key == "transactions":
         t_rows = _render_txs_table((snap or {}).get("transactions", []), sel_idx, table_max_rows, inner, pal)
     elif tab_key == "peers":

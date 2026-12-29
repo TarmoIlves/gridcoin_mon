@@ -28,28 +28,38 @@ class _StickyTablePanel(Gtk.Box):
 
     def __init__(self, columns, on_inspect=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4, vexpand=True)
-        self._columns = columns  # list of (title, xalign, min_w, hexpand)
+        self._columns = []
         self._on_inspect = on_inspect
-        self._size_groups = [Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for _ in columns]
+        self._size_groups = []
         self._btn_group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
 
-        hdr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        hdr_row.add_css_class("table-header-row")
-        for idx, (title, xalign, min_w, hexp) in enumerate(columns):
-            lbl = _make_cell(title, xalign=xalign, css="muted", hexpand=hexp, min_width=min_w)
-            self._size_groups[idx].add_widget(lbl)
-            hdr_row.append(lbl)
-        sp = Gtk.Label(label="")
-        sp.set_size_request(34, -1)
-        self._btn_group.add_widget(sp)
-        hdr_row.append(sp)
-        self.append(hdr_row)
+        self.hdr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.hdr_row.add_css_class("table-header-row")
+        self.append(self.hdr_row)
         self.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
         self.scroll = Gtk.ScrolledWindow(vexpand=True)
         self.rows_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         self.scroll.set_child(self.rows_box)
         self.append(self.scroll)
+        self._set_columns(columns)
+
+    def _set_columns(self, columns):
+        cols = list(columns)
+        if cols == self._columns:
+            return
+        self._columns = cols
+        self._size_groups = [Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for _ in cols]
+        self._btn_group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+        clear_box(self.hdr_row)
+        for idx, (title, xalign, min_w, hexp) in enumerate(cols):
+            lbl = _make_cell(title, xalign=xalign, css="muted", hexpand=hexp, min_width=min_w)
+            self._size_groups[idx].add_widget(lbl)
+            self.hdr_row.append(lbl)
+        sp = Gtk.Label(label="")
+        sp.set_size_request(34, -1)
+        self._btn_group.add_widget(sp)
+        self.hdr_row.append(sp)
 
     def render_rows(self, items, row_builder, empty_text="No items available."):
         clear_box(self.rows_box)
@@ -93,24 +103,36 @@ class _StickyTablePanel(Gtk.Box):
 
 
 class BlocksPanel(_StickyTablePanel):
-    """Tab 1: Recent Blocks."""
+    """Tab 1: Recent Blocks (automatically adds mandatory ORG column on testnet)."""
+
+    _MAINNET_COLS = [
+        ("HEIGHT", 1.0, 90, False),
+        ("AGE", 0.0, 88, False),
+        ("TYPE", 0.0, 96, False),
+        ("TXS", 1.0, 44, False),
+        ("DIFFICULTY", 1.0, 96, False),
+        ("MINT (GRC)", 1.0, 100, False),
+        ("CPID / MAG", 0.0, 140, False),
+        ("BLOCK HASH", 0.0, 180, True),
+    ]
+    _TESTNET_COLS = [
+        ("HEIGHT", 1.0, 90, False),
+        ("AGE", 0.0, 84, False),
+        ("TYPE", 0.0, 90, False),
+        ("TXS", 1.0, 42, False),
+        ("DIFFICULTY", 1.0, 92, False),
+        ("MINT (tGRC)", 1.0, 96, False),
+        ("ORG", 0.0, 170, False),
+        ("CPID / MAG", 0.0, 130, False),
+        ("BLOCK HASH", 0.0, 160, True),
+    ]
 
     def __init__(self, on_inspect=None):
-        super().__init__(
-            columns=[
-                ("HEIGHT", 1.0, 90, False),
-                ("AGE", 0.0, 88, False),
-                ("TYPE", 0.0, 96, False),
-                ("TXS", 1.0, 44, False),
-                ("DIFFICULTY", 1.0, 96, False),
-                ("MINT (GRC)", 1.0, 100, False),
-                ("CPID / MAG", 0.0, 140, False),
-                ("BLOCK HASH", 0.0, 180, True),
-            ],
-            on_inspect=on_inspect,
-        )
+        super().__init__(columns=self._MAINNET_COLS, on_inspect=on_inspect)
 
-    def update(self, blocks):
+    def update(self, blocks, is_testnet=False):
+        self._set_columns(self._TESTNET_COLS if is_testnet else self._MAINNET_COLS)
+
         def _build(b):
             btype = b.get("type") or "PoS"
             type_css = "accent" if b.get("is_superblock") else ("status-ok" if btype == "PoS+POR" else "muted")
@@ -118,16 +140,24 @@ class BlocksPanel(_StickyTablePanel):
             mag = float(b.get("magnitude") or 0.0)
             cpid_txt = f"{cpid[:10]} ({mag:.0f})" if cpid not in ("-", "Investor") and mag > 0 else cpid
             mint = float(b.get("mint") or 0.0)
-            return [
+            cells = [
                 (f"{b.get('height', 0):,}", ("accent", "mono"), None),
                 (gridcoin_rpc.fmt_age(b.get("time")), "muted", gridcoin_rpc.fmt_timestamp(b.get("time"))),
                 (btype, type_css, b.get("flags") or btype),
                 (str(b.get("tx_count", 0)), "mono", None),
                 (f"{float(b.get('difficulty') or 0.0):.4f}", "mono", None),
                 (f"{mint:,.2f}" if mint else "-", "status-ok" if mint > 0 else "muted", None),
+            ]
+            if is_testnet:
+                org = b.get("organization") or "-"
+                cver = b.get("client_version") or ""
+                org_tip = f"org={org}" + (f" ({cver})" if cver else "") if org != "-" else "No org tag set on staker"
+                cells.append((org, ("accent", "mono") if org != "-" else "muted", org_tip))
+            cells.extend([
                 (cpid_txt, "mono", f"CPID: {cpid} | Mag: {mag:.2f}"),
                 (b.get("hash_short") or "-", ("muted", "mono"), b.get("hash") or ""),
-            ]
+            ])
+            return cells
 
         self.render_rows(blocks, _build, empty_text="Waiting for block data from gridcoinresearchd...")
 

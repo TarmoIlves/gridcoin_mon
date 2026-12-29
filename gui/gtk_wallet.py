@@ -32,8 +32,15 @@ class WalletSummaryPanel(Gtk.Box):
         lbl_title.add_css_class("section-title")
         self.lbl_transport = Gtk.Label(label="", xalign=0)
         self.lbl_transport.add_css_class("host-mode-pill")
+        self.lbl_testnet = Gtk.Label(label="TESTNET", xalign=0, visible=False)
+        self.lbl_testnet.add_css_class("testnet-pill")
         self.lbl_client = Gtk.Label(label="", xalign=1, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         self.lbl_client.add_css_class("muted")
+
+        self.btn_daemon_info = Gtk.Button(label="ℹ Daemon", visible=False)
+        self.btn_daemon_info.add_css_class("mini-btn")
+        self.btn_daemon_info.set_tooltip_text("Backend Daemon Info & Update Status (i)")
+        self.btn_daemon_info.connect("clicked", lambda *_: self._fire("daemon_info"))
 
         self.btn_lock_toggle = Gtk.Button(label="🔓 Unlock", visible=False)
         self.btn_lock_toggle.add_css_class("mini-btn")
@@ -65,8 +72,8 @@ class WalletSummaryPanel(Gtk.Box):
         self.btn_ssh_auth.add_css_class("mini-btn")
         self.btn_ssh_auth.connect("clicked", lambda *_: self._on_unlock_ssh() if self._on_unlock_ssh else None)
         for w in (
-            lbl_title, self.lbl_transport, self.lbl_client,
-            self.btn_lock_toggle, self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup,
+            lbl_title, self.lbl_transport, self.lbl_testnet, self.lbl_client,
+            self.btn_daemon_info, self.btn_lock_toggle, self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup,
             self.btn_ssh_auth,
         ):
             hdr.append(w)
@@ -155,10 +162,11 @@ class WalletSummaryPanel(Gtk.Box):
 
     def show_offline(self, node_cfg, error_msg, auth_required=False):
         self.set_transport_badge(node_cfg)
+        self.lbl_testnet.set_visible((node_cfg or {}).get("network") == "testnet")
         self.lbl_client.set_text("Offline")
         self.lbl_error.set_text(f"Connection issue: {error_msg}")
         self.lbl_error.set_visible(True)
-        for b in (self.btn_lock_toggle, self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup):
+        for b in (self.btn_daemon_info, self.btn_lock_toggle, self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup):
             b.set_visible(False)
         self.btn_ssh_auth.set_visible(bool(auth_required))
         self.sync_bar.set_visible(False)
@@ -168,10 +176,13 @@ class WalletSummaryPanel(Gtk.Box):
     def update(self, node_cfg, summary):
         self.set_transport_badge(node_cfg)
         self.btn_ssh_auth.set_visible(False)
+        is_testnet = bool(summary.get("is_testnet")) or (node_cfg or {}).get("network") == "testnet"
+        self.lbl_testnet.set_visible(is_testnet)
+        unit = "tGRC" if is_testnet else "GRC"
         lock_state = summary.get("lock_state", "locked")
         self.btn_lock_toggle.set_visible(lock_state != "unencrypted")
         self.btn_lock_toggle.set_label("🔒 Lock" if lock_state in ("staking", "unlocked") else "🔓 Unlock")
-        for b in (self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup):
+        for b in (self.btn_daemon_info, self.btn_receive, self.btn_send, self.btn_beacon, self.btn_backup):
             b.set_visible(True)
         warn = (summary.get("warnings") or "").strip()
         if warn:
@@ -182,7 +193,9 @@ class WalletSummaryPanel(Gtk.Box):
 
         subver = summary.get("subversion") or "gridcoinresearchd"
         chain = str(summary.get("chain") or "main").title()
-        self.lbl_client.set_text(f"{subver}  •  {chain}")
+        up_s = summary.get("uptime_str") or ""
+        up_part = f"  •  Up {up_s}" if up_s else ""
+        self.lbl_client.set_text(f"{subver}  •  {chain}{up_part}")
 
         if summary.get("syncing") or summary.get("sync_pct", 100.0) < 99.95:
             pct = float(summary.get("sync_pct") or 0.0)
@@ -195,7 +208,7 @@ class WalletSummaryPanel(Gtk.Box):
             self.sync_bar.set_visible(False)
 
         # Balances
-        self.lbl_total.set_text(f"{gridcoin_rpc.fmt_grc(summary.get('total', 0.0), 4)} GRC")
+        self.lbl_total.set_text(f"{gridcoin_rpc.fmt_grc(summary.get('total', 0.0), 4)} {unit}")
         self.lbl_avail.set_text(f"{gridcoin_rpc.fmt_grc(summary.get('balance', 0.0), 4)}")
         self.lbl_stake.set_text(f"{gridcoin_rpc.fmt_grc(summary.get('stake', 0.0), 4)}")
         unconf_tot = float(summary.get("unconfirmed", 0.0)) + float(summary.get("immature", 0.0))

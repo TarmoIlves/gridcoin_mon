@@ -247,53 +247,83 @@ def run_remote_python(host, script_src, ssh_user=None, ssh_port=22, ssh_jump=Non
 
 _REMOTE_COOKIE_SCRIPT = """import json, os, sys
 cfg = json.loads({payload!r})
-network = cfg.get("network") or "mainnet"
+network = (cfg.get("network") or "mainnet").strip().lower()
+want_test = network in ("test", "testnet")
 custom_dir = (cfg.get("data_dir") or "").strip()
-if custom_dir:
-    base = os.path.expanduser(custom_dir)
-else:
-    base = os.path.expanduser("~/.GridcoinResearch")
-    if network == "testnet":
-        base = os.path.join(base, "testnet")
 
-result = {{"user": "", "password": "", "source": "", "data_dir": base}}
-cookie_path = os.path.join(base, ".cookie")
-if os.path.isfile(cookie_path):
-    try:
-        raw = open(cookie_path, "r", encoding="utf-8", errors="ignore").read().strip()
-        if ":" in raw:
-            u, p = raw.split(":", 1)
-            result["user"] = u.strip()
-            result["password"] = p.strip()
-            result["source"] = ".cookie"
-    except OSError:
-        pass
+def _parse_conf(txt):
+    g, sec = {{}}, {{}}
+    cur = ""
+    for line in txt.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith(";"):
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            cur = s[1:-1].strip().lower()
+            continue
+        if "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        kl = k.strip().lower()
+        if not cur:
+            g[kl] = v.strip()
+        elif want_test and cur in ("test", "testnet"):
+            sec[kl] = v.strip()
+        elif (not want_test) and cur in ("main", "mainnet"):
+            sec[kl] = v.strip()
+    out = dict(g)
+    out.update(sec)
+    return out
+
+if custom_dir:
+    c_exp = os.path.expanduser(custom_dir)
+    if want_test and os.path.basename(c_exp.rstrip("/")).lower() != "testnet":
+        cookie_dirs = [os.path.join(c_exp, "testnet"), c_exp]
+        conf_candidates = [os.path.join(c_exp, "testnet", "gridcoinresearch.conf"), os.path.join(c_exp, "gridcoinresearch.conf")]
+    else:
+        cookie_dirs = [c_exp]
+        conf_candidates = [os.path.join(c_exp, "gridcoinresearch.conf")]
+        if want_test:
+            conf_candidates.append(os.path.join(os.path.dirname(c_exp.rstrip("/")), "gridcoinresearch.conf"))
+else:
+    root_dir = os.path.expanduser("~/.GridcoinResearch")
+    if want_test:
+        cookie_dirs = [os.path.join(root_dir, "testnet"), root_dir]
+        conf_candidates = [os.path.join(root_dir, "testnet", "gridcoinresearch.conf"), os.path.join(root_dir, "gridcoinresearch.conf")]
+    else:
+        cookie_dirs = [root_dir]
+        conf_candidates = [os.path.join(root_dir, "gridcoinresearch.conf")]
+
+result = {{"user": "", "password": "", "source": "", "data_dir": cookie_dirs[0]}}
+for d in cookie_dirs:
+    cookie_path = os.path.join(d, ".cookie")
+    if os.path.isfile(cookie_path):
+        try:
+            raw = open(cookie_path, "r", encoding="utf-8", errors="ignore").read().strip()
+            if ":" in raw:
+                u, p = raw.split(":", 1)
+                result["user"] = u.strip()
+                result["password"] = p.strip()
+                result["source"] = ".cookie"
+                result["data_dir"] = d
+                break
+        except OSError:
+            pass
 
 if not result["password"]:
-    conf_candidates = [os.path.join(base, "gridcoinresearch.conf")]
-    if network == "testnet":
-        conf_candidates.append(os.path.expanduser("~/.GridcoinResearch/gridcoinresearch.conf"))
     for cp in conf_candidates:
         if os.path.isfile(cp):
-            u = p = ""
             try:
-                for line in open(cp, "r", encoding="utf-8", errors="ignore"):
-                    s = line.strip()
-                    if not s or s.startswith("#"):
-                        continue
-                    if "=" in s:
-                        k, v = s.split("=", 1)
-                        kl = k.strip().lower()
-                        if kl == "rpcuser":
-                            u = v.strip()
-                        elif kl == "rpcpassword":
-                            p = v.strip()
+                kv = _parse_conf(open(cp, "r", encoding="utf-8", errors="ignore").read())
             except OSError:
                 continue
+            u = kv.get("rpcuser", "")
+            p = kv.get("rpcpassword", "")
             if u and p:
                 result["user"] = u
                 result["password"] = p
                 result["source"] = "gridcoinresearch.conf"
+                result["data_dir"] = os.path.dirname(cp)
                 break
 
 sys.stdout.write(json.dumps(result))
@@ -423,17 +453,21 @@ def diagnose_remote_rpc(node_cfg, timeout=6.0):
 
 _REMOTE_LOG_SCRIPT = """import json, os, sys
 cfg = json.loads({payload!r})
-network = cfg.get("network") or "mainnet"
+network = (cfg.get("network") or "mainnet").strip().lower()
+want_test = network in ("test", "testnet")
 custom_dir = (cfg.get("data_dir") or "").strip()
 max_lines = max(10, min(500, int(cfg.get("max_lines") or 150)))
 if custom_dir:
-    base = os.path.expanduser(custom_dir)
+    c_exp = os.path.expanduser(custom_dir)
+    if want_test and os.path.basename(c_exp.rstrip("/")).lower() != "testnet":
+        candidates = [os.path.join(c_exp, "testnet", "debug.log"), os.path.join(c_exp, "debug.log")]
+    else:
+        candidates = [os.path.join(c_exp, "debug.log")]
 else:
-    base = os.path.expanduser("~/.GridcoinResearch")
-    if network == "testnet":
-        base = os.path.join(base, "testnet")
+    root_dir = os.path.expanduser("~/.GridcoinResearch")
+    candidates = [os.path.join(root_dir, "testnet", "debug.log")] if want_test else [os.path.join(root_dir, "debug.log")]
 
-log_path = os.path.join(base, "debug.log")
+log_path = next((p for p in candidates if os.path.isfile(p)), candidates[0])
 lines = []
 if os.path.isfile(log_path):
     try:

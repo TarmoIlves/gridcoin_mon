@@ -17,6 +17,10 @@ SHORTCUT_SECTIONS = [
         ("B / Menu → Beacon", "Inspect beacon status & advertise / renew beacon"),
         ("K / Menu → Backup Wallet", "Trigger server-side backupwallet (wallet.dat & config)"),
     ]),
+    ("Tools & Diagnostics", [
+        ("> / Menu → RPC Console", "Interactive JSON-RPC console with redacted secret history"),
+        ("i / Menu → Daemon Info", "Backend gridcoinresearchd version, uptime, sync & update check"),
+    ]),
     ("debug.log Panel", [
         ("l (TUI) / Filter dropdown", "Cycle severity filter (All / Warn+Err / Errors Only)"),
         ("/ (TUI) / Search box", "Filter debug.log lines by keyword"),
@@ -24,7 +28,7 @@ SHORTCUT_SECTIONS = [
     ]),
     ("Appearance & Settings", [
         ("t", "Cycle color theme preset live (Xed Cobalt, Dracula, Nord, Gruvbox, Matrix)"),
-        ("Ctrl+, / s", "Open App Preferences & Node / SSH Tunnel settings"),
+        ("Ctrl+, / s", "Open Settings & Node / SSH Tunnel / Testnet configuration"),
         ("? / F1", "Open Help & Shortcuts"),
         ("q / Ctrl+Q", "Quit (cleanly closes all SSH tunnels and ControlMaster sockets)"),
     ]),

@@ -510,3 +510,120 @@ def prompt_poll_vote(node_cfg, poll, summary):
     except (EOFError, KeyboardInterrupt):
         pass
     return "Poll vote submitted" if ok else ""
+
+
+def prompt_rpc_console(node_cfg, is_testnet=False):
+    """Interactive cooked-mode JSON-RPC console REPL with strict secret redaction."""
+    from core import rpc_console
+
+    _clear_screen()
+    node_name = (node_cfg or {}).get("name") or (node_cfg or {}).get("host") or "Node"
+    tag = f" {BRIGHT_YELLOW}[TESTNET]{RESET}" if is_testnet or (node_cfg or {}).get("network") == "testnet" else ""
+    print(f"{BOLD}{BRIGHT_CYAN}RPC CONSOLE — {node_name}{RESET}{tag}")
+    print(f"{GRAY}Quick commands: {', '.join(rpc_console.QUICK_COMMANDS)}")
+    print(f"Type 'history' for redacted history, or blank/'exit' to return.{RESET}\n")
+
+    history = []
+    while True:
+        try:
+            raw = input(f"{BOLD}{BRIGHT_CYAN}rpc>{RESET} ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not raw or raw.lower() in ("exit", "quit", "q"):
+            break
+        if raw.lower() == "clear":
+            _clear_screen()
+            continue
+        if raw.lower() == "history":
+            if not history:
+                print(f"{GRAY}(history empty){RESET}\n")
+            else:
+                for i, h_cmd in enumerate(history, 1):
+                    print(f"  {GRAY}{i:>2}.{RESET} {h_cmd}")
+                print()
+            continue
+
+        safe_cmd = rpc_console.format_command_for_history(raw)
+        if safe_cmd:
+            history.append(safe_cmd)
+            if len(history) > 50:
+                history = history[-50:]
+
+        res = rpc_console.execute_rpc_command(node_cfg, raw, timeout=12.0)
+        if res.get("ok"):
+            print(f"{res.get('output', '')}\n")
+        else:
+            print(f"{BRIGHT_RED}Error: {res.get('output', '')}{RESET}\n")
+
+
+def _fmt_bytes_tui(n):
+    val = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if val < 1024.0 or unit == "TB":
+            return f"{val:.1f} {unit}" if unit != "B" else f"{int(val)} B"
+        val /= 1024.0
+    return "0 B"
+
+
+def show_daemon_info(node_cfg, release_info=None):
+    """Display Backend Daemon Info & Gridcoin official release status in cooked mode."""
+    from core import daemon_update
+
+    rel = dict(release_info) if isinstance(release_info, dict) else None
+    while True:
+        _clear_screen()
+        node_name = (node_cfg or {}).get("name") or (node_cfg or {}).get("host") or "Node"
+        print(f"{BOLD}{BRIGHT_CYAN}BACKEND DAEMON INFO — {node_name}{RESET}\n")
+        print(f"{GRAY}Fetching daemon diagnostics...{RESET}")
+        try:
+            info = gridcoin_rpc.get_daemon_info(node_cfg, timeout=8.0)
+        except Exception as exc:
+            print(f"\n{BRIGHT_RED}Error: {exc}{RESET}\n")
+            try:
+                input("Press Enter to return...")
+            except (EOFError, KeyboardInterrupt):
+                pass
+            return rel
+
+        if not rel or not rel.get("ok"):
+            rel = daemon_update.fetch_latest_gridcoin_release(force=False, timeout=6.0)
+        cmp_res = daemon_update.compare_daemon_to_release(info, rel)
+
+        _clear_screen()
+        t_tag = f" {BRIGHT_YELLOW}[TESTNET]{RESET}" if info.get("is_testnet") else ""
+        print(f"{BOLD}{BRIGHT_CYAN}BACKEND DAEMON INFO — {node_name}{RESET}{t_tag}\n")
+
+        st = cmp_res.get("status")
+        st_col = (
+            BRIGHT_RED if st == "mandatory_update"
+            else BRIGHT_YELLOW if st == "leisure_update"
+            else BRIGHT_GREEN if st == "up_to_date"
+            else BRIGHT_CYAN
+        )
+        rows = [
+            ("Client / Version", info.get("subversion") or "gridcoinresearchd"),
+            ("Protocol / Offset", f"protocol {info.get('protocolversion', '-')}  •  timeoffset {int(info.get('timeoffset') or 0):+d}s"),
+            ("Release Status", f"{st_col}{cmp_res.get('summary_line', '-')}{RESET}"),
+            ("Latest Release", cmp_res.get("release_name") or "-"),
+            ("Release URL", cmp_res.get("release_url") or daemon_update.GRIDCOIN_RELEASES_URL),
+            ("Chain", f"{info.get('chain', 'main').upper()} (TESTNET)" if info.get("is_testnet") else str(info.get("chain", "main")).title()),
+            ("Blocks / Headers", f"{info.get('blocks', 0):,} / {info.get('headers', 0):,}  ({info.get('sync_pct', 0.0):.2f}%)"),
+            ("Superblock", f"#{info.get('superblock_height', 0):,}  (age: {info.get('superblock_age_str', 'N/A')})"),
+            ("Peers (In / Out)", f"{info.get('connections', 0)} total  ({info.get('inbound_peers', 0)} in / {info.get('outbound_peers', 0)} out)"),
+            ("Network Traffic", f"Recv {_fmt_bytes_tui(info.get('bytes_recv', 0))}  /  Sent {_fmt_bytes_tui(info.get('bytes_sent', 0))}"),
+            ("Transport", info.get("transport") or "-"),
+            ("Auth Source", info.get("auth_source") or "-"),
+            ("Wallet Version", f"{info.get('walletversion', '-')}  •  {info.get('txcount', 0):,} txs  •  keypool {info.get('keypoolsize', 0):,}"),
+            ("Daemon Warnings", info.get("warnings") or "None"),
+        ]
+        for k, v in rows:
+            print(f"  {GRAY}{k:<22}{RESET} {v}")
+
+        try:
+            cmd = input(f"\n{GRAY}[r] Re-check GitHub releases  |  [Enter] Return: {RESET}").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return rel
+        if cmd == "r":
+            rel = daemon_update.fetch_latest_gridcoin_release(force=True, timeout=6.0)
+            continue
+        return rel

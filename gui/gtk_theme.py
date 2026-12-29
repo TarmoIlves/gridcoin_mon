@@ -327,6 +327,27 @@ def build_css(
         background-image: none;
         border: 1px solid alpha({accent_hex}, 0.3);
     }}
+    .testnet-pill {{
+        background-color: rgba(245, 158, 11, 0.25);
+        color: #fbbf24;
+        border: 1px solid #f59e0b;
+        border-radius: 6px;
+        padding: 2px 8px;
+        font-weight: bold;
+        font-size: 0.85em;
+    }}
+    .update-banner-leisure {{
+        background-color: alpha({accent_hex}, 0.14);
+        border: 1px solid alpha({accent_hex}, 0.45);
+        border-radius: 8px;
+        padding: 6px 12px;
+    }}
+    .update-banner-mandatory {{
+        background-color: rgba(239, 68, 68, 0.20);
+        border: 1px solid #f87171;
+        border-radius: 8px;
+        padding: 6px 12px;
+    }}
     .menu-section-title {{
         color: {accent_hex};
         font-weight: bold;
