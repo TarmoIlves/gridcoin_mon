@@ -211,6 +211,91 @@ class TestOnChainAnalyticsEngine(unittest.TestCase):
         for ln in bars:
             self.assertLessEqual(len(ln), 72)
 
+    def test_btop_tui_braille_and_tty1_charts_within_strict_bounds(self):
+        from cli import terminal_box, terminal_charts
+
+        # Verify BrailleCanvas sets exact 2x4 dot bitmasks
+        cv = terminal_charts.BrailleCanvas(10, 4)
+        cv.fill_column_up(0, 16)
+        cv.fill_column_up(1, 16)
+        rows = cv.render_rows(gradient="cyan", truecolor=True)
+        self.assertEqual(len(rows), 4)
+        self.assertIn("⣿", terminal_box.strip_ansi(rows[0]))
+
+        now = 1_760_000_000
+        node = config_manager.default_node("TestNode", "127.0.0.1")
+        cfg = config_manager.DEFAULT_CONFIG
+        bundle = {
+            "chain": "main",
+            "is_testnet": False,
+            "unit": "GRC",
+            "best_height": 3500000,
+            "txs": [
+                {"time": now - d * 86400, "type": "Staked", "category": "generate", "amount": 25.0 + d, "confirmations": 700, "blockhash": f"h{d}", "raw": {}}
+                for d in range(1, 10)
+            ],
+            "utxos": coin_control.normalize_utxos([
+                {"txid": "a" * 64, "vout": 0, "amount": 50.0, "confirmations": 700, "spendable": True},
+                {"txid": "b" * 64, "vout": 0, "amount": 500.0, "confirmations": 120, "spendable": True},
+                {"txid": "c" * 64, "vout": 0, "amount": 3200.0, "confirmations": 1200, "spendable": True},
+            ]),
+            "staking_info": {"expectedtime": 43200},
+            "expected_time": 43200,
+            "block_rewards": {f"h{d}": {"pos": 10.0, "por": 15.0 + d} for d in range(1, 10)},
+            "superblocks": [
+                {"height": str(3499000 + i * 960), "date": f"2025-10-0{i + 1} 12:00:00", "active_beacons": 1100 + i, "magnitude": 40.0 + i * 2.5}
+                for i in range(6)
+            ],
+            "block_samples": [
+                {"height": 3499000 + i * 960, "time": now - (5 - i) * 86400, "difficulty": 1.2 + i * 0.1, "magnitude_unit": 0.25}
+                for i in range(6)
+            ],
+            "explain_magnitude": [
+                {"project": "MilkyWay@home", "rac": 50000.0, "magnitude": 30.0},
+                {"project": "Einstein@Home", "rac": 25000.0, "magnitude": 20.0},
+            ],
+            "projections": {
+                "is_cruncher": True,
+                "current_magnitude": 50.0,
+                "magnitude_unit": 0.25,
+                "expected_daily_grc": 12.5,
+                "expected_monthly_grc": 375.0,
+                "lifetime_research_paid": 2400.0,
+            },
+            "bytes_recv": 1_500_000_000,
+            "bytes_sent": 600_000_000,
+            "traffic": [
+                {"ts": 1000 + i * 3, "time_lbl": f"12:00:{i*3:02d}", "rx_kbs": 5.0 + i * 2.0, "tx_kbs": 2.0 + i}
+                for i in range(8)
+            ],
+        }
+
+        for w, h in ((76, 22), (80, 24), (120, 36)):
+            for use_braille, tc in ((True, True), (False, False)):
+                for view, t5 in (("1", "projects"), ("2", "projects"), ("3", "projects"), ("4", "projects"), ("5", "projects"), ("5", "traffic")):
+                    st = {
+                        "view": view,
+                        "tf": "30d",
+                        "trend_idx": 0,
+                        "tab5_mode": t5,
+                        "earn_split": True,
+                        "loading": False,
+                        "err": "",
+                    }
+                    lines, hitboxes = terminal_charts.build_charts_frame(
+                        node, cfg, bundle, st, width=w, height=h, use_braille=use_braille, truecolor=tc
+                    )
+                    self.assertGreaterEqual(len(hitboxes), 9)  # 5 tabs + 4 timeframe pills
+                    for ln in lines:
+                        self.assertLessEqual(
+                            terminal_box.visible_len(ln),
+                            w,
+                            f"Line overflow at {w}x{h} view={view} t5={t5} braille={use_braille}",
+                        )
+                    if view == "5" and t5 == "traffic":
+                        joined = "\n".join(terminal_box.strip_ansi(l) for l in lines)
+                        self.assertIn("0 KB/s", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

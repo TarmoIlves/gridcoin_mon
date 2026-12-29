@@ -8,6 +8,7 @@ import time
 import tty
 
 from cli.terminal_box import get_terminal_size, read_key
+from cli.terminal_charts import run_btop_charts
 from cli.terminal_dialogs import (
     prompt_add_peer,
     prompt_address_book,
@@ -34,7 +35,6 @@ from cli.terminal_dialogs import (
     show_detail_inspector,
     show_help_view,
     show_sidestakes,
-    show_statistics_charts,
 )
 from cli.terminal_views import TABS, build_dashboard
 from core import config_manager, daemon_update, gridcoin_rpc, ssh_remote, ssh_tunnel
@@ -415,9 +415,7 @@ def main():
                     trigger_poll()
             elif action == "STATISTICS":
                 node, _ = active_node()
-                term.leave()
-                show_statistics_charts(node, (snap or {}).get("summary", {}))
-                term.enter()
+                run_btop_charts(node, cfg=cfg, summary=(snap or {}).get("summary", {}))
                 last_frame = ""
             elif action == "WALLET_BEACON":
                 node, _ = active_node()
