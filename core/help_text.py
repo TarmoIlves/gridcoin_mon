@@ -15,8 +15,11 @@ SHORTCUT_SECTIONS = [
     ]),
     ("Wallet Controls", [
         ("U / Menu → Unlock / Lock", "Unlock (Staking Only or Full) or Lock encrypted wallet"),
-        ("R / Menu → Receive", "View receive addresses, copy, or generate a new address"),
-        ("S / Menu → Send GRC", "Validate recipient & send GRC with explicit confirmation"),
+        ("R / Menu → Receive & QR", "View receive addresses, show QR code, copy, or generate new"),
+        ("S / Menu → Send GRC", "Validate recipient (or pick Address Book) & send with confirmation"),
+        ("A / Menu → Address Book", "Manage labeled contacts (used in Send & Transactions)"),
+        ("P / Menu → Passphrase / Encrypt", "Change wallet passphrase or encrypt an unencrypted wallet"),
+        ("Y / Menu → Sign / Verify", "Sign a message with your address or verify a signature"),
         ("B / Menu → Beacon", "Inspect beacon status & advertise / renew beacon"),
         ("K / Menu → Backup Wallet", "Trigger server-side backupwallet (wallet.dat & config)"),
     ]),

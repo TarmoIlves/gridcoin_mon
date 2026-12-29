@@ -162,3 +162,71 @@ def backup_wallet(node_cfg, timeout=15.0):
         return True, res
     except Exception as exc:
         return False, _safe_err(exc)
+
+
+def change_passphrase(node_cfg, old_passphrase, new_passphrase, timeout=12.0):
+    """Change wallet encryption passphrase via `walletpassphrasechange` (strictly memory-only)."""
+    if not old_passphrase:
+        return False, "Current passphrase cannot be empty."
+    if not new_passphrase:
+        return False, "New passphrase cannot be empty."
+    if old_passphrase == new_passphrase:
+        return False, "New passphrase must differ from current passphrase."
+    try:
+        gridcoin_rpc.rpc_call(
+            node_cfg,
+            "walletpassphrasechange",
+            [old_passphrase, new_passphrase],
+            timeout=timeout,
+        )
+        return True, "Wallet passphrase changed successfully. Create a fresh backup soon."
+    except Exception as exc:
+        return False, _safe_err(exc, [old_passphrase, new_passphrase])
+
+
+def encrypt_wallet(node_cfg, passphrase, timeout=20.0):
+    """Encrypt an unencrypted wallet via `encryptwallet` (daemon will stop cleanly afterwards)."""
+    if not passphrase:
+        return False, "Passphrase cannot be empty."
+    if len(passphrase) < 8:
+        return False, "Choose a strong passphrase (at least 8 characters)."
+    try:
+        res = gridcoin_rpc.rpc_call(node_cfg, "encryptwallet", [passphrase], timeout=timeout)
+        msg = str(res).strip() if res else "Wallet encrypted; gridcoinresearchd is shutting down."
+        return True, msg
+    except Exception as exc:
+        return False, _safe_err(exc, [passphrase])
+
+
+def sign_message(node_cfg, address, message, timeout=10.0):
+    """Sign a plaintext message with a wallet-owned Gridcoin address (`signmessage`)."""
+    addr = (address or "").strip()
+    if not addr:
+        return False, "Signing address cannot be empty."
+    if not (message or ""):
+        return False, "Message cannot be empty."
+    ok_v, err_v, _info = validate_address(node_cfg, addr, timeout=6.0)
+    if not ok_v:
+        return False, err_v or "Invalid Gridcoin address."
+    try:
+        sig = gridcoin_rpc.rpc_call(node_cfg, "signmessage", [addr, str(message)], timeout=timeout)
+        return True, str(sig or "").strip()
+    except Exception as exc:
+        return False, _safe_err(exc)
+
+
+def verify_message(node_cfg, address, signature, message, timeout=10.0):
+    """Verify a signed message (`verifymessage`); returns (ok_rpc, is_valid_or_err)."""
+    addr = (address or "").strip()
+    sig = (signature or "").strip()
+    if not addr:
+        return False, "Signer address cannot be empty."
+    if not sig:
+        return False, "Signature cannot be empty."
+    if not (message or ""):
+        return False, "Message cannot be empty."
+    try:
+        valid = gridcoin_rpc.rpc_call(node_cfg, "verifymessage", [addr, sig, str(message)], timeout=timeout)
+        return True, bool(valid)
+    except Exception as exc:
+        return False, _safe_err(exc)

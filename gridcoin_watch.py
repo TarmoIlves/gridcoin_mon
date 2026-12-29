@@ -10,6 +10,7 @@ import tty
 from cli.terminal_box import get_terminal_size, read_key
 from cli.terminal_dialogs import (
     prompt_add_peer,
+    prompt_address_book,
     prompt_backup_wallet,
     prompt_banned_peers,
     prompt_beacon_status,
@@ -22,8 +23,10 @@ from cli.terminal_dialogs import (
     prompt_rpc_console,
     prompt_send_grc,
     prompt_settings,
+    prompt_sign_verify,
     prompt_ssh_secret,
     prompt_stop_daemon,
+    prompt_wallet_security,
     prompt_wallet_unlock,
     show_daemon_info,
     show_detail_inspector,
@@ -331,10 +334,14 @@ def main():
                         else f"Peer {it.get('addr', '')}" if tkey == "peers"
                         else f"Project {it.get('display_name', '')}"
                     )
+                    node, _ = active_node()
+                    is_test = bool(((snap or {}).get("summary") or {}).get("is_testnet")) or node.get("network") == "testnet"
                     term.leave()
-                    show_detail_inspector(title, it)
+                    msg = show_detail_inspector(title, it, cfg=cfg if tkey == "transactions" else None, is_testnet=is_test)
                     term.enter()
                     last_frame = ""
+                    if msg:
+                        toast, toast_until = msg[:40], time.monotonic() + 3.0
             elif action == "WALLET_UNLOCK":
                 node, _ = active_node()
                 term.leave()
@@ -353,12 +360,38 @@ def main():
             elif action == "WALLET_SEND":
                 node, _ = active_node()
                 term.leave()
-                msg = prompt_send_grc(node, (snap or {}).get("summary", {}))
+                msg = prompt_send_grc(node, (snap or {}).get("summary", {}), cfg=cfg)
                 term.enter()
                 last_frame = ""
                 if msg:
                     toast, toast_until = msg[:40], time.monotonic() + 3.0
                     trigger_poll()
+            elif action == "ADDRESS_BOOK":
+                node, _ = active_node()
+                is_test = bool(((snap or {}).get("summary") or {}).get("is_testnet")) or node.get("network") == "testnet"
+                term.leave()
+                msg = prompt_address_book(cfg, node_cfg=node, is_testnet=is_test)
+                term.enter()
+                last_frame = ""
+                if msg:
+                    toast, toast_until = msg[:40], time.monotonic() + 3.0
+            elif action == "WALLET_SECURITY":
+                node, _ = active_node()
+                term.leave()
+                msg = prompt_wallet_security(node, (snap or {}).get("summary", {}))
+                term.enter()
+                last_frame = ""
+                if msg:
+                    toast, toast_until = msg[:40], time.monotonic() + 3.0
+                    trigger_poll()
+            elif action == "SIGN_VERIFY":
+                node, _ = active_node()
+                term.leave()
+                msg = prompt_sign_verify(node, (snap or {}).get("summary", {}))
+                term.enter()
+                last_frame = ""
+                if msg:
+                    toast, toast_until = msg[:40], time.monotonic() + 3.0
             elif action == "WALLET_BEACON":
                 node, _ = active_node()
                 term.leave()

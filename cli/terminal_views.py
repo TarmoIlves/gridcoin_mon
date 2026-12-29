@@ -11,7 +11,7 @@ from cli.terminal_box import (
     visible_len,
 )
 from cli.terminal_theme import BOLD, CYAN, GRAY, GREEN, RED, RESET, WHITE, YELLOW, get_ansi_palette
-from core import earnings, gridcoin_rpc, ssh_remote
+from core import address_book, earnings, gridcoin_rpc, ssh_remote
 from core.version import APP_VERSION
 
 TABS = [
@@ -176,33 +176,46 @@ def _render_wallet_section(node_cfg, snap, err_msg, auth_required, inner, pal):
 
 
 def _render_blocks_table(blocks, sel_idx, max_rows, inner, pal, is_testnet=False):
+    show_txs_diff = True
     if is_testnet:
-        # Mandatory ORG column on testnet so staker identity (claim.organization) is always visible
-        show_cpid = inner >= 104
-        show_hash = inner >= 122
+        # On testnet, BOTH ORG (claim.organization) and CLIENT (claim.client_version) are mandatory
+        show_txs_diff = inner >= 94
+        show_cpid = inner >= 112
+        show_hash = inner >= 128
         cols = [
             ("HEIGHT", 9, "right"),
-            ("AGE", 8, "left"),
-            ("TYPE", 9, "left"),
-            ("TXS", 3, "right"),
-            ("DIFF", 8, "right"),
-            ("MINT", 8, "right"),
+            ("AGE", 7, "left"),
+            ("TYPE", 8 if show_txs_diff else 7, "left"),
         ]
+        if show_txs_diff:
+            cols.append(("TXS", 3, "right"))
+            cols.append(("DIFF", 8, "right"))
+        cols.append(("MINT", 8 if show_txs_diff else 7, "right"))
+
         fixed_pre = sum(w for _, w, _ in cols) + 2 + len(cols)
         if show_cpid and show_hash:
-            org_w = min(24, max(16, inner - fixed_pre - 15 - 18 - 3))
+            avail_oc = max(28, inner - fixed_pre - 14 - 16 - 4)
+            org_w = min(22, max(14, avail_oc // 2))
+            cli_w = min(18, max(12, avail_oc - org_w))
             cols.append(("ORG", org_w, "left"))
+            cols.append(("CLIENT", cli_w, "left"))
             cols.append(("CPID/MAG", 14, "left"))
             fixed_all = sum(w for _, w, _ in cols) + 2 + len(cols)
-            cols.append(("HASH", max(14, inner - fixed_all), "left"))
+            cols.append(("HASH", max(12, inner - fixed_all), "left"))
         elif show_cpid:
-            org_w = min(26, max(16, inner - fixed_pre - 15 - 2))
+            avail_oc = max(28, inner - fixed_pre - 14 - 3)
+            org_w = min(24, max(14, avail_oc // 2))
+            cli_w = min(18, max(12, avail_oc - org_w))
             cols.append(("ORG", org_w, "left"))
+            cols.append(("CLIENT", cli_w, "left"))
             fixed_all = sum(w for _, w, _ in cols) + 2 + len(cols)
-            cols.append(("CPID/MAG", max(13, inner - fixed_all), "left"))
+            cols.append(("CPID/MAG", max(12, inner - fixed_all), "left"))
         else:
-            org_w = max(14, inner - fixed_pre)
+            avail_oc = max(24, inner - fixed_pre - 1)
+            org_w = max(12, avail_oc // 2)
+            cli_w = max(12, avail_oc - org_w)
             cols.append(("ORG", org_w, "left"))
+            cols.append(("CLIENT", cli_w, "left"))
     else:
         show_hash = inner >= 98
         show_cpid = inner >= 84
@@ -241,13 +254,16 @@ def _render_blocks_table(blocks, sel_idx, max_rows, inner, pal, is_testnet=False
             f"{pal['accent']}{b.get('height', 0):,}{RESET}",
             f"{pal['muted']}{gridcoin_rpc.fmt_age(b.get('time'))}{RESET}",
             f"{tc}{btype}{RESET}",
-            str(b.get("tx_count", 0)),
-            f"{float(b.get('difficulty') or 0.0):.3f}",
-            f"{pal['ok']}{mint:,.2f}{RESET}" if mint > 0 else f"{pal['muted']}-{RESET}",
         ]
+        if show_txs_diff:
+            vals.append(str(b.get("tx_count", 0)))
+            vals.append(f"{float(b.get('difficulty') or 0.0):.3f}")
+        vals.append(f"{pal['ok']}{mint:,.2f}{RESET}" if mint > 0 else f"{pal['muted']}-{RESET}")
         if is_testnet:
             org = b.get("organization") or "-"
+            cver = b.get("client_version") or "-"
             vals.append(f"{CYAN}{org}{RESET}" if org != "-" else f"{pal['muted']}-{RESET}")
+            vals.append(f"{GREEN}{cver}{RESET}" if cver != "-" else f"{pal['muted']}-{RESET}")
         if show_cpid:
             cp = b.get("cpid") or "-"
             mg = float(b.get("magnitude") or 0.0)
@@ -577,8 +593,11 @@ def build_dashboard(
             (snap or {}).get("blocks", []), sel_idx, table_max_rows, inner, pal, is_testnet=is_test
         )
     elif tab_key == "transactions":
+        enriched_txs = address_book.enrich_transactions_with_labels(
+            (snap or {}).get("transactions", []), cfg
+        )
         t_rows = _render_txs_table(
-            (snap or {}).get("transactions", []),
+            enriched_txs,
             sel_idx,
             table_max_rows,
             inner,

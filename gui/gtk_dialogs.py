@@ -20,7 +20,7 @@ def _attach_escape_close(win):
 class DetailInspectorDialog(Gtk.Window):
     """Inspect a Block, Transaction, or Peer with clean summary fields + raw JSON."""
 
-    def __init__(self, parent, title, summary_pairs, raw_obj):
+    def __init__(self, parent, title, summary_pairs, raw_obj, extra_actions=None):
         w, h = scale_dialog_size(parent, 760, 560)
         super().__init__(title=title, transient_for=parent, modal=True, default_width=w, default_height=h)
         self.set_titlebar(Gtk.HeaderBar())
@@ -59,7 +59,12 @@ class DetailInspectorDialog(Gtk.Window):
         sc_raw.set_child(tv)
         nb.append_page(sc_raw, Gtk.Label(label="Raw JSON"))
 
-        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        for act_lbl, act_cb in (extra_actions or ()):
+            btn_act = Gtk.Button(label=act_lbl)
+            btn_act.connect("clicked", lambda _b, cb=act_cb: cb(self))
+            btn_row.append(btn_act)
+        btn_row.append(Gtk.Box(hexpand=True))
         btn_copy = Gtk.Button(label="📋 Copy JSON")
         btn_copy.connect("clicked", lambda *_: self._copy_json(raw_text))
         btn_close = Gtk.Button(label="Close")

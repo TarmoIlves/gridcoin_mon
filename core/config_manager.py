@@ -54,6 +54,8 @@ _SECRET_PATTERNS = [
     (re.compile(r'(rpcpassword\s*=\s*)([^\s\r\n]+)', re.IGNORECASE), r"\1***REDACTED***"),
     (re.compile(r'(Authorization:\s*Basic\s+)([A-Za-z0-9+/=]+)', re.IGNORECASE), r"\1***REDACTED***"),
     (re.compile(r'(walletpassphrase\s+)(\S+)', re.IGNORECASE), r"\1***REDACTED***"),
+    (re.compile(r'(walletpassphrasechange\s+)(\S+)(\s+)(\S+)', re.IGNORECASE), r"\1***REDACTED***\3***REDACTED***"),
+    (re.compile(r'(encryptwallet\s+)(\S+)', re.IGNORECASE), r"\1***REDACTED***"),
 ]
 
 
@@ -142,6 +144,7 @@ DEFAULT_CONFIG = {
     "window_maximized": False,
     "check_daemon_updates": True,
     "dismissed_daemon_version": "",
+    "address_book": [],
     "theme": {
         "preset": "Xed Cobalt",
         "bg_hex": "#001b33",

@@ -108,7 +108,7 @@ class _StickyTablePanel(Gtk.Box):
 
 
 class BlocksPanel(_StickyTablePanel):
-    """Tab 1: Recent Blocks (automatically adds mandatory ORG column on testnet)."""
+    """Tab 1: Recent Blocks (automatically adds mandatory ORG & CLIENT columns on testnet)."""
 
     _MAINNET_COLS = [
         ("HEIGHT", 1.0, 90, False),
@@ -121,15 +121,16 @@ class BlocksPanel(_StickyTablePanel):
         ("BLOCK HASH", 0.0, 180, True),
     ]
     _TESTNET_COLS = [
-        ("HEIGHT", 1.0, 90, False),
-        ("AGE", 0.0, 84, False),
-        ("TYPE", 0.0, 90, False),
-        ("TXS", 1.0, 42, False),
-        ("DIFFICULTY", 1.0, 92, False),
-        ("MINT (tGRC)", 1.0, 96, False),
-        ("ORG", 0.0, 170, False),
-        ("CPID / MAG", 0.0, 130, False),
-        ("BLOCK HASH", 0.0, 160, True),
+        ("HEIGHT", 1.0, 86, False),
+        ("AGE", 0.0, 80, False),
+        ("TYPE", 0.0, 86, False),
+        ("TXS", 1.0, 40, False),
+        ("DIFFICULTY", 1.0, 88, False),
+        ("MINT (tGRC)", 1.0, 92, False),
+        ("ORG", 0.0, 165, False),
+        ("CLIENT", 0.0, 130, False),
+        ("CPID / MAG", 0.0, 125, False),
+        ("BLOCK HASH", 0.0, 140, True),
     ]
 
     def __init__(self, on_inspect=None):
@@ -155,9 +156,10 @@ class BlocksPanel(_StickyTablePanel):
             ]
             if is_testnet:
                 org = b.get("organization") or "-"
-                cver = b.get("client_version") or ""
-                org_tip = f"org={org}" + (f" ({cver})" if cver else "") if org != "-" else "No org tag set on staker"
+                cver = b.get("client_version") or "-"
+                org_tip = f"org={org}" + (f" ({cver})" if cver != "-" else "") if org != "-" else "No org tag set on staker"
                 cells.append((org, ("accent", "mono") if org != "-" else "muted", org_tip))
+                cells.append((cver, ("status-ok", "mono") if cver != "-" else "muted", f"Staker client: {cver}"))
             cells.extend([
                 (cpid_txt, "mono", f"CPID: {cpid} | Mag: {mag:.2f}"),
                 (b.get("hash_short") or "-", ("muted", "mono"), b.get("hash") or ""),

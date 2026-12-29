@@ -277,6 +277,21 @@ class ReceiveAddressDialog(Gtk.Window):
             lbl_a.add_css_class("mono")
             lbl_v = Gtk.Label(label=f"{gridcoin_rpc.fmt_grc(item['amount'], 2)} GRC", xalign=1)
             lbl_v.add_css_class("muted")
+            btn_qr = Gtk.Button(label="▦ QR")
+            btn_qr.add_css_class("mini-btn")
+            btn_qr.set_tooltip_text("Show scannable QR code for this address")
+
+            def _qr(_b, a=item["address"], l=item["label"]):
+                from gui.gtk_security_dialogs import QrCodeDialog
+                QrCodeDialog(
+                    self,
+                    a,
+                    label=l,
+                    is_testnet=(self._node_cfg.get("network") == "testnet"),
+                    on_toast=self._on_toast,
+                ).present()
+
+            btn_qr.connect("clicked", _qr)
             btn_c = Gtk.Button(label="📋 Copy")
             btn_c.add_css_class("mini-btn")
 
@@ -287,7 +302,7 @@ class ReceiveAddressDialog(Gtk.Window):
                         self._on_toast("Address copied")
 
             btn_c.connect("clicked", _cp)
-            for w_r in (lbl_l, lbl_a, lbl_v, btn_c):
+            for w_r in (lbl_l, lbl_a, lbl_v, btn_qr, btn_c):
                 row.append(w_r)
             self.list_box.append(row)
         return False
@@ -319,9 +334,9 @@ class ReceiveAddressDialog(Gtk.Window):
 
 
 class SendGrcDialog(Gtk.Window):
-    """Two-step validated Send GRC dialog with explicit confirmation."""
+    """Two-step validated Send GRC dialog with Address Book quick-pick and explicit confirmation."""
 
-    def __init__(self, parent, node_cfg, summary, on_sent=None, on_open_unlock=None):
+    def __init__(self, parent, node_cfg, summary, cfg=None, on_sent=None, on_open_unlock=None):
         w, _ = scale_dialog_size(parent, 560, -1)
         is_test = bool((summary or {}).get("is_testnet")) or (node_cfg or {}).get("network") == "testnet"
         self._is_testnet = is_test
@@ -333,9 +348,11 @@ class SendGrcDialog(Gtk.Window):
 
         self._node_cfg = dict(node_cfg)
         self._summary = dict(summary or {})
+        self._cfg = cfg or {}
         self._on_sent = on_sent
         self._on_open_unlock = on_open_unlock
         self._busy = False
+        self._contacts = []
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         for m in ("top", "bottom", "start", "end"):
@@ -375,12 +392,31 @@ class SendGrcDialog(Gtk.Window):
         self.e_comment = Gtk.Entry(placeholder_text="Optional local wallet comment", hexpand=True)
         self.e_to = Gtk.Entry(placeholder_text="Optional recipient name", hexpand=True)
 
-        rows = [
+        from core import address_book
+        self._contacts = address_book.list_contacts(self._cfg, is_testnet=self._is_testnet)
+        rows = []
+        if self._contacts:
+            dd_book = Gtk.DropDown.new_from_strings(
+                ["(pick from Address Book)"] + [f"{c['label']} — {c['address']}" for c in self._contacts]
+            )
+
+            def _on_pick_contact(*_):
+                sel = dd_book.get_selected()
+                if 1 <= sel <= len(self._contacts):
+                    c = self._contacts[sel - 1]
+                    self.e_addr.set_text(c["address"])
+                    if not self.e_to.get_text().strip():
+                        self.e_to.set_text(c["label"])
+
+            dd_book.connect("notify::selected", _on_pick_contact)
+            rows.append(("Address Book:", dd_book))
+
+        rows.extend([
             ("Recipient Address:", self.e_addr),
             ("Amount (GRC):", self.e_amt),
             ("Comment:", self.e_comment),
             ("Recipient Label:", self.e_to),
-        ]
+        ])
         for r_i, (label, widget) in enumerate(rows):
             grid.attach(Gtk.Label(label=label, xalign=0), 0, r_i, 1, 1)
             grid.attach(widget, 1, r_i, 1, 1)

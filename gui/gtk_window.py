@@ -7,7 +7,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk
 
-from core import config_manager, daemon_update, gridcoin_rpc, ssh_remote, ssh_tunnel
+from core import address_book, config_manager, daemon_update, gridcoin_rpc, ssh_remote, ssh_tunnel
 from core.version import APP_VERSION, open_url
 from gui.gtk_dialogs import AboutDialog, DetailInspectorDialog, HelpDialog, SshSecretDialog
 from gui.gtk_log import DebugLogPanel
@@ -147,8 +147,11 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
 
         add_hdr(col_left, "WALLET & CONTROL")
         add_item(col_left, "🔓 Lock / Unlock Wallet (U)", lambda *_: self._open_wallet_unlock())
-        add_item(col_left, "⬇ Receive Addresses (R)", lambda *_: self._open_receive())
+        add_item(col_left, "⬇ Receive & QR Codes (R)", lambda *_: self._open_receive())
         add_item(col_left, "⬆ Send GRC (S)", lambda *_: self._open_send())
+        add_item(col_left, "📒 Address Book (A)", lambda *_: self._open_address_book())
+        add_item(col_left, "🔐 Encrypt / Passphrase (P)", lambda *_: self._open_wallet_security())
+        add_item(col_left, "✍ Sign / Verify Message (Y)", lambda *_: self._open_sign_verify())
         add_item(col_left, "📡 Beacon Status & Renew (B)", lambda *_: self._open_beacon())
         add_item(col_left, "💾 Backup Wallet (K)", lambda *_: self._open_backup())
         col_left.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
@@ -416,6 +419,15 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         if not ctrl_mod and keyval == Gdk.KEY_K:
             self._open_backup()
             return True
+        if not ctrl_mod and keyval == Gdk.KEY_A:
+            self._open_address_book()
+            return True
+        if not ctrl_mod and keyval == Gdk.KEY_P:
+            self._open_wallet_security()
+            return True
+        if not ctrl_mod and keyval == Gdk.KEY_Y:
+            self._open_sign_verify()
+            return True
         if not ctrl_mod and keyval == Gdk.KEY_greater:
             self._open_rpc_console()
             return True
@@ -566,9 +578,40 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             self,
             node,
             self._last_summary,
+            cfg=self.cfg,
             on_sent=self._on_wallet_action_done,
             on_open_unlock=self._open_wallet_unlock,
         ).present()
+
+    def _open_address_book(self, *_args, prefill_address="", prefill_label="", prefill_note=""):
+        from gui.gtk_security_dialogs import AddressBookDialog
+        node, _ = self._active_node()
+        is_test = bool(self._last_summary.get("is_testnet")) or node.get("network") == "testnet"
+        dlg = AddressBookDialog(
+            self,
+            self.cfg,
+            node_cfg=node,
+            is_testnet=is_test,
+            on_changed=self._on_wallet_action_done,
+            prefill_address=prefill_address,
+            prefill_label=prefill_label,
+            prefill_note=prefill_note,
+        )
+        dlg.present()
+        if prefill_address:
+            dlg.e_label.grab_focus()
+
+    def _open_wallet_security(self, *_):
+        from gui.gtk_security_dialogs import WalletSecurityDialog
+        node, _ = self._active_node()
+        WalletSecurityDialog(
+            self, node, summary=self._last_summary, on_done=self._on_wallet_action_done
+        ).present()
+
+    def _open_sign_verify(self, *_):
+        from gui.gtk_security_dialogs import SignVerifyDialog
+        node, _ = self._active_node()
+        SignVerifyDialog(self, node, summary=self._last_summary, on_toast=self._show_toast).present()
 
     def _open_beacon(self, *_):
         from gui.gtk_wallet_dialogs import BeaconDialog
@@ -676,6 +719,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         DetailInspectorDialog(self, f"Block #{b.get('height', 0):,}", pairs, b.get("raw", b)).present()
 
     def _inspect_tx(self, tx):
+        addr = str(tx.get("address") or "").strip()
         pairs = [
             ("Time", gridcoin_rpc.fmt_timestamp(tx.get("time"))),
             ("Type", tx.get("type", "")),
@@ -684,11 +728,33 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             ("Fee (GRC)", f"{float(tx.get('fee') or 0.0):.8f}"),
             ("Confirmations", tx.get("confirmations", 0)),
             ("Label", tx.get("label") or "-"),
-            ("Address", tx.get("address") or "-"),
+            ("Address", addr or "-"),
             ("TxID", tx.get("txid") or "-"),
             ("Block Hash", tx.get("blockhash") or "-"),
         ]
-        DetailInspectorDialog(self, f"Transaction {tx.get('txid_short', '')}", pairs, tx.get("raw", tx)).present()
+        extra_actions = []
+        if addr:
+            existing = next(
+                (e for e in address_book.list_contacts(self.cfg) if e["address"] == addr),
+                None,
+            )
+            btn_lbl = "📒 Edit Contact in Address Book" if existing else "📒 Save to Address Book"
+            pre_lbl = (existing.get("label") if existing else (tx.get("label") or ""))
+            pre_note = (existing.get("note") if existing else "")
+
+            def _save_to_book(dlg, a=addr, l=pre_lbl, n=pre_note):
+                dlg.close()
+                self._open_address_book(prefill_address=a, prefill_label=l, prefill_note=n)
+
+            extra_actions.append((btn_lbl, _save_to_book))
+
+        DetailInspectorDialog(
+            self,
+            f"Transaction {tx.get('txid_short', '')}",
+            pairs,
+            tx.get("raw", tx),
+            extra_actions=extra_actions,
+        ).present()
 
     def _inspect_peer(self, p):
         pairs = [
@@ -834,10 +900,15 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             if active_tab == "blocks":
                 self.blocks_panel.update(snap.get("blocks", []), is_testnet=is_test)
             elif active_tab == "transactions":
-                self._last_all_txs = list(snap.get("all_transactions") or snap.get("transactions") or [])
+                self._last_all_txs = address_book.enrich_transactions_with_labels(
+                    snap.get("all_transactions") or snap.get("transactions") or [], self.cfg
+                )
+                shown_txs = address_book.enrich_transactions_with_labels(
+                    snap.get("transactions", []), self.cfg
+                )
                 self._last_earnings = dict(snap.get("earnings") or {})
                 self.txs_panel.update(
-                    snap.get("transactions", []),
+                    shown_txs,
                     earnings_summary=self._last_earnings,
                     is_testnet=is_test,
                 )
