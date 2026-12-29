@@ -8,9 +8,10 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk
 
-from core import address_book, alerts, config_manager, daemon_update, gridcoin_rpc, ssh_remote, ssh_tunnel
+from core import address_book, alerts, config_manager, daemon_update, fleet_poller, gridcoin_rpc, ssh_remote, ssh_tunnel
 from core.version import APP_VERSION, open_url
 from gui.gtk_dialogs import AboutDialog, DetailInspectorDialog, HelpDialog, SshSecretDialog
+from gui.gtk_fleet import FleetPanel
 from gui.gtk_log import DebugLogPanel
 from gui.gtk_research_polls import PollVoteDialog, PollsPanel, ResearchPanel
 from gui.gtk_settings import SettingsDialog
@@ -301,6 +302,11 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         self.stack.add_titled(self.peers_panel, "peers", "Peers")
         self.stack.add_titled(self.research_panel, "research", "Research")
         self.stack.add_titled(self.polls_panel, "polls", "Polls")
+        self.fleet_panel = FleetPanel(
+            on_open_node=self._jump_to_fleet_node,
+            on_refresh=lambda: self._poll_async(force=True),
+        )
+        self.stack.add_titled(self.fleet_panel, "fleet", "Fleet")
         center_card.append(self.stack)
 
         self.log_panel = DebugLogPanel()
@@ -363,6 +369,14 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         self.node_idx = (self.node_idx + delta) % len(nodes)
         self._sync_node_dropdown()
         self._poll_async()
+
+    def _jump_to_fleet_node(self, idx):
+        nodes = self.cfg.get("nodes") or []
+        if 0 <= idx < len(nodes):
+            self.node_idx = idx
+            self._sync_node_dropdown()
+            self.stack.set_visible_child_name("blocks")
+            self._poll_async(force=True)
 
     def _apply_theme(self):
         th = resolve_theme(self.cfg)
@@ -447,6 +461,9 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             return True
         if keyval == Gdk.KEY_5:
             self.stack.set_visible_child_name("polls")
+            return True
+        if keyval == Gdk.KEY_6:
+            self.stack.set_visible_child_name("fleet")
             return True
         if keyval in (Gdk.KEY_t, Gdk.KEY_T) and not ctrl_mod:
             self._cycle_theme()
@@ -906,8 +923,16 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         fetch_log = int(self.cfg.get("log_lines", 8)) > 0
         polls_fin = self.polls_panel.show_finished()
         timeout = float(self.cfg.get("rpc_timeout", 6.0))
+        cfg_snap = dict(self.cfg)
+        cfg_snap["nodes"] = [dict(n) for n in (self.cfg.get("nodes") or [])]
 
         def _worker():
+            fleet_data = None
+            if active_tab == "fleet":
+                try:
+                    fleet_data = fleet_poller.poll_fleet(cfg_snap, timeout=timeout)
+                except Exception:
+                    fleet_data = None
             try:
                 snap = gridcoin_rpc.poll_node_snapshot(
                     node_snap,
@@ -915,24 +940,27 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
                     tx_count=tx_count,
                     log_buffer_lines=log_buf,
                     fetch_log=fetch_log,
-                    active_tab=active_tab,
+                    active_tab="blocks" if active_tab == "fleet" else active_tab,
                     polls_show_finished=polls_fin,
                     timeout=timeout,
                 )
-                GLib.idle_add(self._on_poll_done, seq, node_snap, active_tab, snap, None, False)
+                GLib.idle_add(self._on_poll_done, seq, node_snap, active_tab, snap, None, False, fleet_data)
             except PermissionError as exc:
-                GLib.idle_add(self._on_poll_done, seq, node_snap, active_tab, None, str(exc), True)
+                GLib.idle_add(self._on_poll_done, seq, node_snap, active_tab, None, str(exc), True, fleet_data)
             except Exception as exc:
-                GLib.idle_add(self._on_poll_done, seq, node_snap, active_tab, None, str(exc), False)
+                GLib.idle_add(self._on_poll_done, seq, node_snap, active_tab, None, str(exc), False, fleet_data)
 
         threading.Thread(target=_worker, name="gridcoin-poll", daemon=True).start()
 
-    def _on_poll_done(self, seq, node_snap, active_tab, snap, err_msg, auth_required):
+    def _on_poll_done(self, seq, node_snap, active_tab, snap, err_msg, auth_required, fleet_data=None):
         if seq != self._poll_seq:
             return False
         self._fetching = False
         if self._closing:
             return False
+
+        if active_tab == "fleet" and fleet_data is not None:
+            self.fleet_panel.update(fleet_data)
 
         cur_node, _ = self._active_node()
         if cur_node.get("host") != node_snap.get("host") or cur_node.get("rpc_port") != node_snap.get("rpc_port"):

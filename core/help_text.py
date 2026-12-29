@@ -2,10 +2,11 @@
 
 SHORTCUT_SECTIONS = [
     ("Navigation & Views", [
-        ("1 / 2 / 3 / 4 / 5", "Switch tabs: Blocks, Transactions, Peers, Research, Polls"),
+        ("1 / 2 / 3 / 4 / 5 / 6", "Switch tabs: Blocks, Transactions, Peers, Research, Polls, Fleet"),
+        ("o / O (on Fleet tab)", "Cycle Fleet sort column / reverse sort order"),
         ("← / →  (or Ctrl+← / Ctrl+→)", "Switch previous / next configured Gridcoin node"),
         ("↑ / ↓  (j / k in TUI)", "Move row selection in active table"),
-        ("Enter / v", "Inspect selected Block, Tx, Peer, Project, or Poll results"),
+        ("Enter / Space / v", "Inspect selected item — or Open selected node on Fleet tab"),
         ("e (on Transactions tab)", "Export transactions & Today/7d/30d earnings to CSV or JSON"),
         ("a / x / X / b (Peers tab)", "Add peer / Disconnect / Ban / Manage Banned peers"),
         ("M / D (Research / global)", "Manual Reward Claim (MRC) / Inspect Side-Staking splits"),
@@ -26,7 +27,7 @@ SHORTCUT_SECTIONS = [
         ("K / Menu → Backup Wallet", "Trigger server-side backupwallet (wallet.dat & config)"),
     ]),
     ("Tools & Diagnostics", [
-        ("G / Menu → Statistics & Charts", "Earnings, Staking Freq, UTXO Histogram, Net Traffic & Node Trends"),
+        ("G / Menu → Statistics & Charts", "On-chain Earnings (PoS/POR), Staking Freq, UTXOs, Chain Trends & Projects/Net"),
         ("> / Menu → RPC Console", "Interactive JSON-RPC console with redacted secret history"),
         ("i / Menu → Daemon Info", "Backend gridcoinresearchd version, clock quorum, sync & update check"),
         ("W / Menu → Stop Daemon", "Gracefully stop gridcoinresearchd (requires STOP confirmation)"),

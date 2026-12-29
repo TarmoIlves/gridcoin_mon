@@ -37,7 +37,7 @@ from cli.terminal_dialogs import (
     show_sidestakes,
 )
 from cli.terminal_views import TABS, build_dashboard
-from core import alerts, config_manager, daemon_update, gridcoin_rpc, ssh_remote, ssh_tunnel
+from core import alerts, config_manager, daemon_update, fleet_poller, gridcoin_rpc, ssh_remote, ssh_tunnel
 from core.themes import PRESET_THEMES
 
 
@@ -76,12 +76,15 @@ def main():
     log_filter_idx = 0
     log_query = ""
     polls_show_finished = False
+    fleet_sort_idx = 0
+    fleet_sort_rev = False
     toast = ""
     toast_until = 0.0
 
     state_lock = threading.Lock()
     state = {
         "snap": None,
+        "fleet": None,
         "err": "",
         "auth_req": False,
         "polling": False,
@@ -134,11 +137,19 @@ def main():
         fetch_l = int(cfg.get("log_lines", 8)) > 0
         polls_fin = bool(polls_show_finished)
         tout = float(cfg.get("rpc_timeout", 6.0))
+        cfg_copy = dict(cfg)
+        cfg_copy["nodes"] = [dict(n) for n in (cfg.get("nodes") or [])]
 
         def _worker():
             snap = None
+            fleet_d = None
             err = ""
             auth_req = False
+            if tab_key == "fleet":
+                try:
+                    fleet_d = fleet_poller.poll_fleet(cfg_copy, timeout=tout)
+                except Exception:
+                    fleet_d = None
             try:
                 snap = gridcoin_rpc.poll_node_snapshot(
                     n_copy,
@@ -146,7 +157,7 @@ def main():
                     tx_count=t_cnt,
                     log_buffer_lines=l_buf,
                     fetch_log=fetch_l,
-                    active_tab=tab_key,
+                    active_tab="blocks" if tab_key == "fleet" else tab_key,
                     polls_show_finished=polls_fin,
                     timeout=tout,
                 )
@@ -160,6 +171,8 @@ def main():
             with state_lock:
                 if state["poll_seq"] == seq:
                     state["snap"] = snap
+                    if fleet_d is not None:
+                        state["fleet"] = fleet_d
                     state["err"] = err
                     state["auth_req"] = auth_req
                     state["polling"] = False
@@ -178,6 +191,7 @@ def main():
             interval = max(2, int(cfg.get("refresh_interval", 10)))
             with state_lock:
                 snap = state["snap"]
+                fleet_d = state["fleet"]
                 err = state["err"]
                 auth_req = state["auth_req"]
                 last_poll = state["last_poll"]
@@ -244,6 +258,9 @@ def main():
                 polls_show_finished=polls_show_finished,
                 daemon_update_info=daemon_upd,
                 safety_alerts=active_alerts,
+                fleet_data=fleet_d,
+                fleet_sort_key=fleet_poller.FLEET_SORT_MODES[fleet_sort_idx][0],
+                fleet_sort_rev=fleet_sort_rev,
                 status_toast=toast,
                 term_width=tw,
                 term_height=th,
@@ -277,6 +294,18 @@ def main():
             elif action == "TAB_4":
                 tab_idx, sel_idx = 4, 0
                 trigger_poll(force=True)
+            elif action == "TAB_5":
+                tab_idx, sel_idx = 5, 0
+                trigger_poll(force=True)
+            elif action == "SORT_NEXT":
+                if TABS[tab_idx][0] == "fleet":
+                    fleet_sort_idx = (fleet_sort_idx + 1) % len(fleet_poller.FLEET_SORT_MODES)
+                    skey, slbl = fleet_poller.FLEET_SORT_MODES[fleet_sort_idx]
+                    fleet_sort_rev = skey in ("blocks", "peers", "balance", "magnitude")
+                    toast, toast_until = f"Fleet sort: {slbl}", time.monotonic() + 2.0
+            elif action == "SORT_REV":
+                if TABS[tab_idx][0] == "fleet":
+                    fleet_sort_rev = not fleet_sort_rev
             elif action == "POLL_TOGGLE_FINISHED":
                 if TABS[tab_idx][0] == "polls":
                     polls_show_finished = not polls_show_finished
@@ -310,7 +339,12 @@ def main():
                 sel_idx = max(0, sel_idx - 1)
             elif action == "ROW_DOWN":
                 tkey = TABS[tab_idx][0]
-                items = (snap or {}).get("research", {}).get("projects", []) if tkey == "research" else (snap or {}).get(tkey, [])
+                if tkey == "fleet":
+                    items = (fleet_d or {}).get("entries", [])
+                elif tkey == "research":
+                    items = (snap or {}).get("research", {}).get("projects", [])
+                else:
+                    items = (snap or {}).get(tkey, [])
                 if items:
                     sel_idx = min(len(items) - 1, sel_idx + 1)
             elif action == "CYCLE_LOG_FILTER":
@@ -339,6 +373,20 @@ def main():
                         trigger_poll()
             elif action == "INSPECT":
                 tkey = TABS[tab_idx][0]
+                if tkey == "fleet":
+                    entries = fleet_poller.sort_fleet_entries(
+                        (fleet_d or {}).get("entries", []),
+                        sort_key=fleet_poller.FLEET_SORT_MODES[fleet_sort_idx][0],
+                        reverse=fleet_sort_rev,
+                    )
+                    if entries and 0 <= sel_idx < len(entries):
+                        chosen = entries[sel_idx]
+                        node_idx = int(chosen["index"])
+                        tab_idx = 0
+                        sel_idx = 0
+                        toast, toast_until = f"Switched to {chosen.get('name', 'Node')}", time.monotonic() + 2.0
+                        trigger_poll(force=True)
+                    continue
                 items = (snap or {}).get("research", {}).get("projects", []) if tkey == "research" else (snap or {}).get(tkey, [])
                 if items and 0 <= sel_idx < len(items):
                     it = items[sel_idx]

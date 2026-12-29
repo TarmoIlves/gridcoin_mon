@@ -11,7 +11,7 @@ from cli.terminal_box import (
     visible_len,
 )
 from cli.terminal_theme import BOLD, CYAN, GRAY, GREEN, RED, RESET, WHITE, YELLOW, get_ansi_palette
-from core import address_book, alerts, earnings, gridcoin_rpc, ssh_remote
+from core import address_book, alerts, earnings, fleet_poller, gridcoin_rpc, ssh_remote
 from core.version import APP_VERSION
 
 TABS = [
@@ -20,6 +20,7 @@ TABS = [
     ("peers", "3: Peers"),
     ("research", "4: Research"),
     ("polls", "5: Polls"),
+    ("fleet", "6: Fleet"),
 ]
 
 
@@ -499,6 +500,103 @@ def _render_polls_table(polls, sel_idx, max_rows, inner, pal, show_finished=Fals
     return out
 
 
+def _render_fleet_table(fleet_data, sel_idx, max_rows, inner, pal, sort_key="config", sort_rev=False):
+    """Render multi-node Fleet Overview with separate Mainnet (GRC) / Testnet (tGRC) summary."""
+    rows = []
+    agg = (fleet_data or {}).get("aggregate") or {}
+    entries = fleet_poller.sort_fleet_entries(
+        (fleet_data or {}).get("entries") or [], sort_key=sort_key, reverse=sort_rev
+    )
+    sort_lbl = dict(fleet_poller.FLEET_SORT_MODES).get(sort_key, "Order")
+    arr = "▼" if sort_rev else "▲"
+
+    # Fleet aggregate summary row
+    sum_parts = [f"On:{agg.get('online_nodes', 0)}/{agg.get('total_nodes', 0)}", f"Stk:{agg.get('staking_nodes', 0)}"]
+    if agg.get("mainnet_count", 0) > 0:
+        sum_parts.append(f"Main:{_fmt_compact_grc(agg.get('mainnet_grc', 0.0))} GRC")
+    if agg.get("testnet_count", 0) > 0:
+        sum_parts.append(f"Test:{_fmt_compact_grc(agg.get('testnet_grc', 0.0))} tGRC")
+    if agg.get("alert_nodes", 0) > 0:
+        sum_parts.append(f"{pal['err']}Alrt:{agg.get('alert_nodes', 0)}{RESET}")
+    sum_line = (
+        f"{BOLD}{pal['accent']}{'  '.join(sum_parts)}{RESET}  "
+        f"{GRAY}[o/O:{sort_lbl}{arr} Enter:Open]{RESET}"
+    )
+    rows.append((truncate_ansi(sum_line, inner), ""))
+
+    show_mag = inner >= 86
+    show_peers = inner >= 96
+    w_net = 4
+    w_st = 9
+    w_blk = 9
+    w_pr = 5 if show_peers else 0
+    w_bal = 14
+    w_mag = 6 if show_mag else 0
+    w_al = 5
+    fixed = 2 + w_net + w_st + w_blk + w_bal + w_al + (w_pr + 1 if show_peers else 0) + (w_mag + 1 if show_mag else 0) + 5
+    w_name = max(12, inner - fixed)
+
+    hdr_cols = [
+        f"  {pad_ansi('NODE', w_name)}",
+        pad_ansi("NET", w_net),
+        pad_ansi("STATUS", w_st),
+        pad_ansi("BLOCKS", w_blk, "right"),
+    ]
+    if show_peers:
+        hdr_cols.append(pad_ansi("PEERS", w_pr, "right"))
+    hdr_cols.append(pad_ansi("BALANCE", w_bal, "right"))
+    if show_mag:
+        hdr_cols.append(pad_ansi("MAG", w_mag, "right"))
+    hdr_cols.append(pad_ansi("ALRT", w_al, "right"))
+    rows.append((f"{GRAY}{' '.join(hdr_cols)}{RESET}", ""))
+
+    if not entries:
+        msg = "Polling configured nodes..." if fleet_data is None else "No nodes configured."
+        rows.append((f"  {GRAY}{msg}{RESET}", ""))
+        return rows
+
+    data_rows = max(1, max_rows - 1)
+    start = 0
+    if sel_idx >= data_rows:
+        start = min(sel_idx - data_rows + 1, max(0, len(entries) - data_rows))
+    visible = entries[start:start + data_rows]
+
+    for i, item in enumerate(visible):
+        real_idx = start + i
+        is_sel = real_idx == sel_idx
+        mark = f"{BOLD}{pal['accent']}▸{RESET} " if is_sel else "  "
+        online = bool(item.get("online"))
+        is_test = bool(item.get("is_testnet"))
+        unit = item.get("unit") or ("tGRC" if is_test else "GRC")
+
+        nc = pal["accent"] if is_sel else (pal["text"] if online else pal["err"])
+        net_s = f"{YELLOW}TEST{RESET}" if is_test else f"{GRAY}MAIN{RESET}"
+        st_c = pal["ok"] if item.get("status_key") == "staking" else (pal["err"] if not online else pal["warn"])
+        st_s = f"{st_c}{str(item.get('status_label', 'Offline'))[:w_st]}{RESET}"
+        blk_s = f"{item.get('blocks', 0):,}" if online else "-"
+        pr_s = str(item.get("connections", 0)) if online else "-"
+        bal_s = f"{_fmt_compact_grc(item.get('total', 0.0))} {unit}" if online else "-"
+        mag_s = f"{item.get('magnitude', 0.0):.1f}" if online else "-"
+        al_c = pal["err"] if item.get("has_critical") else (pal["warn"] if item.get("has_warn") else pal["ok"])
+        al_s = f"{al_c}{item.get('alert_badge', 'OK')}{RESET}"
+
+        cols = [
+            f"{mark}{nc}{pad_ansi(str(item.get('name', 'Node')), w_name)}{RESET}",
+            pad_ansi(net_s, w_net),
+            pad_ansi(st_s, w_st),
+            pad_ansi(blk_s, w_blk, "right"),
+        ]
+        if show_peers:
+            cols.append(pad_ansi(pr_s, w_pr, "right"))
+        cols.append(pad_ansi(bal_s, w_bal, "right"))
+        if show_mag:
+            cols.append(pad_ansi(mag_s, w_mag, "right"))
+        cols.append(pad_ansi(al_s, w_al, "right"))
+        rbg = pal["alt_bg"] if (i % 2 == 1 and not is_sel) else ""
+        rows.append((truncate_ansi(" ".join(cols), inner), rbg))
+    return rows
+
+
 def build_dashboard(
     cfg,
     node_idx,
@@ -512,6 +610,9 @@ def build_dashboard(
     polls_show_finished=False,
     daemon_update_info=None,
     safety_alerts=None,
+    fleet_data=None,
+    fleet_sort_key="config",
+    fleet_sort_rev=False,
     status_toast="",
     term_width=100,
     term_height=32,
@@ -550,7 +651,7 @@ def build_dashboard(
     lines.append(box_row(truncate_ansi(left_hdr, max(20, inner - visible_len(node_badge) - 1)) + (" " * gap) + node_badge, w, bc, bg))
 
     # Compact shortcuts sub-line
-    hints = f"{GRAY}[1-5]Tabs [↑↓]Sel [Enter]Info [i]Daemon [>]RPC [←→]Node [s]Settings [t]Theme [?]Help [q]Quit{RESET}"
+    hints = f"{GRAY}[1-6]Tabs [↑↓]Sel [Enter]Info/Open [i]Daemon [G]Charts [>]RPC [←→]Node [s]Settings [t]Theme [?]Help [q]Quit{RESET}"
     lines.append(box_row(truncate_ansi(hints, inner), w, bc, bg))
 
     # Optional Daemon Update Notice line (Leisure / MANDATORY)
@@ -593,17 +694,17 @@ def build_dashboard(
     # Strict vertical budget so total rendered lines NEVER exceed term_height
     cfg_log_lines = max(0, int(cfg.get("log_lines", 8)))
     avail_body = max(3, h - len(lines) - 1)  # -1 for bottom border
-    show_log = cfg_log_lines > 0 and avail_body >= 6
+    tab_key = TABS[active_tab_idx][0]
+    min_table_total = 4 if tab_key in ("fleet", "transactions", "research") else 3
+    show_log = cfg_log_lines > 0 and avail_body >= (min_table_total + 3)
     if show_log:
-        max_log_fit = max(1, avail_body - 4)
+        max_log_fit = max(1, avail_body - min_table_total - 2)
         log_rows = min(cfg_log_lines, max_log_fit, max(3, h // 3))
         log_overhead = 2 + log_rows
     else:
         log_rows = 0
         log_overhead = 0
     table_max_rows = max(1, avail_body - log_overhead - 1)
-
-    tab_key = TABS[active_tab_idx][0]
     if tab_key == "blocks":
         t_rows = _render_blocks_table(
             (snap or {}).get("blocks", []), sel_idx, table_max_rows, inner, pal, is_testnet=is_test
@@ -625,9 +726,13 @@ def build_dashboard(
         t_rows = _render_peers_table((snap or {}).get("peers", []), sel_idx, table_max_rows, inner, pal)
     elif tab_key == "research":
         t_rows = _render_research_table((snap or {}).get("research", {}), sel_idx, table_max_rows, inner, pal)
-    else:
+    elif tab_key == "polls":
         t_rows = _render_polls_table(
             (snap or {}).get("polls", []), sel_idx, table_max_rows, inner, pal, show_finished=polls_show_finished
+        )
+    else:
+        t_rows = _render_fleet_table(
+            fleet_data, sel_idx, table_max_rows, inner, pal, sort_key=fleet_sort_key, sort_rev=fleet_sort_rev
         )
 
     shown_rows = t_rows[:table_max_rows + 1]
