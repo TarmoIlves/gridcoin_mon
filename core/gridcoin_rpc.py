@@ -1239,13 +1239,13 @@ def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info,
             beacon_status = "Active"
             first = active_b[0] if isinstance(active_b[0], dict) else {}
             if first.get("age") is not None:
-                beacon_age_days = first.get("age")
                 try:
-                    age_v = float(beacon_age_days)
+                    age_v = float(first.get("age"))
                     age_d = (age_v / 86400.0) if age_v > 365.0 else age_v
+                    beacon_age_days = round(age_d, 1)
                     beacon_days_left = round(180.0 - age_d, 1)
                 except (TypeError, ValueError):
-                    pass
+                    beacon_age_days = first.get("age")
             elif first.get("timestamp") is not None:
                 try:
                     ts_b = float(first["timestamp"])

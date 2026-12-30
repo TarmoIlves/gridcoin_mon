@@ -568,14 +568,14 @@ def fetch_cpid_inspection(node_cfg, cpid, lookback=30, timeout=12.0):
             if entry.get("status"):
                 beacon_info["status"] = str(entry["status"])
 
-    # Parse explainmagnitude
+    # Parse explainmagnitude (skip summary "Total" row)
     projs = []
     if isinstance(em_raw, list):
         for item in em_raw:
             if not isinstance(item, dict):
                 continue
             pname = str(item.get("project") or item.get("Project") or "").strip()
-            if not pname:
+            if not pname or pname.lower() in ("total", "summary"):
                 continue
             projs.append({
                 "project": pname,

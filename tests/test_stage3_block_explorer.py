@@ -263,12 +263,13 @@ class TestBlockExplorer(unittest.TestCase):
         self.assertEqual(e_dt, "")
         self.assertGreater(v_dt, 1_700_000_000)
 
-        # 2. CPID Inspector
+        # 2. CPID Inspector (must exclude summary "Total" row from explainmagnitude)
         rtype, cpid_data, err = block_explorer.universal_lookup(main_node, demo_data.DEMO_CPID_MAIN)
         self.assertEqual(err, "")
         self.assertEqual(rtype, "cpid")
         self.assertEqual(cpid_data["beacon"]["status"], "active")
-        self.assertGreater(cpid_data["magnitude"], 0.0)
+        self.assertAlmostEqual(cpid_data["magnitude"], 142.5, places=1)
+        self.assertFalse(any(p["project"].lower() == "total" for p in cpid_data["projects"]))
         self.assertGreater(cpid_data["est_daily_grc"], 0.0)
         self.assertGreaterEqual(len(cpid_data["projects"]), 3)
         self.assertEqual(len(cpid_data["history"]), 30)
