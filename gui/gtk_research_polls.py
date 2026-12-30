@@ -21,28 +21,37 @@ def _attach_escape(win):
 class ResearchPanel(Gtk.Box):
     """Tab 4: Superblock summary + MRC / Side-Staking strip + Whitelisted BOINC projects."""
 
-    def __init__(self, on_inspect=None, on_mrc=None, on_sidestakes=None):
+    def __init__(self, on_inspect=None, on_mrc=None, on_sidestakes=None, on_superblock_analysis=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
         self._on_mrc = on_mrc
         self._on_sidestakes = on_sidestakes
+        self._on_sb = on_superblock_analysis
 
         top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.lbl_summary = Gtk.Label(
             label="Loading superblock & BOINC project whitelist...",
             xalign=0,
             hexpand=True,
-            wrap=True,
         )
+        self.lbl_summary.set_ellipsize(Pango.EllipsizeMode.END)
+        self.lbl_summary.set_valign(Gtk.Align.CENTER)
         self.lbl_summary.add_css_class("muted")
+        self.btn_sb = Gtk.Button(label="🔬 Superblocks")
+        self.btn_sb.add_css_class("mini-btn")
+        self.btn_sb.set_valign(Gtk.Align.CENTER)
+        self.btn_sb.set_tooltip_text("Superblock Analysis, Intervals & Scraper Convergence (Z)")
+        self.btn_sb.connect("clicked", lambda *_: self._on_sb() if self._on_sb else None)
         self.btn_mrc = Gtk.Button(label="⚡ MRC Claim")
         self.btn_mrc.add_css_class("mini-btn")
+        self.btn_mrc.set_valign(Gtk.Align.CENTER)
         self.btn_mrc.set_tooltip_text("Manual Reward Claim (getmrcinfo / createmrcrequest) (M)")
         self.btn_mrc.connect("clicked", lambda *_: self._on_mrc() if self._on_mrc else None)
         self.btn_ss = Gtk.Button(label="⇄ Side-Stakes")
         self.btn_ss.add_css_class("mini-btn")
+        self.btn_ss.set_valign(Gtk.Align.CENTER)
         self.btn_ss.set_tooltip_text("Inspect active local & mandatory sidestaking splits")
         self.btn_ss.connect("clicked", lambda *_: self._on_sidestakes() if self._on_sidestakes else None)
-        for w_item in (self.lbl_summary, self.btn_mrc, self.btn_ss):
+        for w_item in (self.lbl_summary, self.btn_sb, self.btn_mrc, self.btn_ss):
             top_bar.append(w_item)
         self.append(top_bar)
 
@@ -79,11 +88,13 @@ class ResearchPanel(Gtk.Box):
             self.btn_ss.set_label(f"⇄ Side-Stakes ({len(ss)})")
         else:
             self.btn_ss.set_label("⇄ Side-Stakes")
-        self.lbl_summary.set_text(
+        sum_txt = (
             f"Superblock #{sb_h:,}  •  Age: {sb_age}  •  "
             f"Whitelist: {act_c} active / {tot_c} total  •  "
             f"Your Magnitude: {tot_mag:.2f} ({earn_c} earning){extra}"
         )
+        self.lbl_summary.set_text(sum_txt)
+        self.lbl_summary.set_tooltip_text(sum_txt)
 
         def _build(p):
             st = p.get("status") or "Active"

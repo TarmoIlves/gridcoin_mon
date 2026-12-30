@@ -194,6 +194,8 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
 
         add_hdr(col_right, "TOOLS & DIAGNOSTICS")
         add_item(col_right, "📈 Statistics & Charts (G)", lambda *_: self._open_statistics(), "Earnings, Staking Frequency, UTXO Histogram, Net Traffic & Node Trends")
+        add_item(col_right, "🔍 Block Lookup (h / #)", lambda *_: self._open_block_lookup(), "Inspect any block by height or hash with Prev/Next navigation")
+        add_item(col_right, "🔬 Superblock Analysis (Z)", lambda *_: self._open_superblock_analysis(), "Superblock health, cadence intervals, scraper convergence & project averages")
         add_item(col_right, "⌨ RPC Console (>)", lambda *_: self._open_rpc_console(), "Run JSON-RPC commands safely with redacted history")
         add_item(col_right, "ℹ Daemon Info & Updates (i)", lambda *_: self._open_daemon_info(), "Inspect gridcoinresearchd version, clock quorum, sync & official release status")
         add_item(col_right, "📄 Edit gridcoinresearch.conf (F)", lambda *_: self._open_conf_editor(), "Edit daemon gridcoinresearch.conf options & test/prune addnodes")
@@ -278,7 +280,11 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         switcher = Gtk.StackSwitcher(stack=self.stack, halign=Gtk.Align.START)
         center_card.append(switcher)
 
-        self.blocks_panel = BlocksPanel(on_inspect=self._inspect_block)
+        self.blocks_panel = BlocksPanel(
+            on_inspect=self._inspect_block,
+            on_lookup=self._open_block_lookup,
+            on_superblock_analysis=self._open_superblock_analysis,
+        )
         self.txs_panel = TransactionsPanel(on_inspect=self._inspect_tx, on_export=self._open_export_txs)
         self.peers_panel = PeersPanel(
             on_inspect=self._inspect_peer,
@@ -290,6 +296,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             on_inspect=self._inspect_project,
             on_mrc=self._open_mrc_dialog,
             on_sidestakes=self._open_sidestakes_dialog,
+            on_superblock_analysis=self._open_superblock_analysis,
         )
         self.polls_panel = PollsPanel(
             on_vote=self._open_poll_vote,
@@ -502,6 +509,12 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         if not ctrl_mod and keyval in (Gdk.KEY_g, Gdk.KEY_G):
             self._open_statistics()
             return True
+        if not ctrl_mod and keyval in (Gdk.KEY_h, Gdk.KEY_H, Gdk.KEY_numbersign):
+            self._open_block_lookup()
+            return True
+        if not ctrl_mod and keyval in (Gdk.KEY_z, Gdk.KEY_Z):
+            self._open_superblock_analysis()
+            return True
         if not ctrl_mod and keyval == Gdk.KEY_greater:
             self._open_rpc_console()
             return True
@@ -579,6 +592,39 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         from gui.gtk_conf_editor import ConfEditorDialog
         node, _ = self._active_node()
         ConfEditorDialog(self, node, summary=self._last_summary).present()
+
+    def _open_block_lookup(self, query=None):
+        from core import block_explorer
+        from gui.gtk_block_explorer import BlockExplorerDialog, CpidInspectorDialog
+        node, _ = self._active_node()
+        is_test = bool(self._last_summary.get("is_testnet")) or node.get("network") == "testnet"
+        q_str = str(query or "").strip()
+        if q_str and block_explorer._HEX32_RE.match(q_str):
+            CpidInspectorDialog(
+                self,
+                node,
+                initial_cpid=q_str,
+                is_testnet=is_test,
+                on_inspect_block_query=self._open_block_lookup,
+            ).present()
+            return
+        BlockExplorerDialog(
+            self,
+            node,
+            initial_query=query,
+            is_testnet=is_test,
+            on_open_superblock_analysis=self._open_superblock_analysis,
+        ).present()
+
+    def _open_superblock_analysis(self, *_):
+        from gui.gtk_block_explorer import SuperblockAnalysisDialog
+        node, _ = self._active_node()
+        SuperblockAnalysisDialog(
+            self,
+            node,
+            summary=self._last_summary,
+            on_inspect_block_query=self._open_block_lookup,
+        ).present()
 
     def _open_daemon_info(self, *_):
         from gui.gtk_daemon_info import DaemonInfoDialog
@@ -808,28 +854,20 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         SshSecretDialog(self, node, _submit).present()
 
     def _inspect_block(self, b):
-        pairs = [
-            ("Height", f"{b.get('height', 0):,}"),
-            ("Time", f"{gridcoin_rpc.fmt_timestamp(b.get('time'))} ({gridcoin_rpc.fmt_age(b.get('time'))})"),
-            ("Type", b.get("type", "")),
-            ("Confirmations", b.get("confirmations", 0)),
-            ("Transactions", b.get("tx_count", 0)),
-            ("Difficulty", f"{float(b.get('difficulty') or 0.0):.6f}"),
-            ("Mint (GRC)", f"{float(b.get('mint') or 0.0):.8f}"),
-            ("Research Subsidy", f"{float(b.get('research_subsidy') or 0.0):.8f}"),
-            ("CPID", b.get("cpid", "-")),
-            ("Magnitude", f"{float(b.get('magnitude') or 0.0):.2f}"),
-            ("Organization (org)", b.get("organization") or "-"),
-            ("Staker Client", b.get("client_version") or "-"),
-            ("Size", gridcoin_rpc.fmt_bytes(b.get("size", 0))),
-            ("Hash", b.get("hash", "")),
-            ("Previous Hash", b.get("prev_hash", "")),
-            ("Flags", b.get("flags", "")),
-        ]
-        DetailInspectorDialog(self, f"Block #{b.get('height', 0):,}", pairs, b.get("raw", b)).present()
+        from gui.gtk_block_explorer import BlockExplorerDialog
+        node, _ = self._active_node()
+        is_test = bool(self._last_summary.get("is_testnet")) or node.get("network") == "testnet"
+        BlockExplorerDialog(
+            self,
+            node,
+            initial_block=b,
+            is_testnet=is_test,
+            on_open_superblock_analysis=self._open_superblock_analysis,
+        ).present()
 
     def _inspect_tx(self, tx):
         addr = str(tx.get("address") or "").strip()
+        bhash = str(tx.get("blockhash") or "").strip()
         pairs = [
             ("Time", gridcoin_rpc.fmt_timestamp(tx.get("time"))),
             ("Type", tx.get("type", "")),
@@ -840,9 +878,15 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             ("Label", tx.get("label") or "-"),
             ("Address", addr or "-"),
             ("TxID", tx.get("txid") or "-"),
-            ("Block Hash", tx.get("blockhash") or "-"),
+            ("Block Hash", bhash or "-"),
         ]
         extra_actions = []
+        if bhash:
+            def _open_tx_block(dlg, bh=bhash):
+                dlg.close()
+                self._open_block_lookup(bh)
+
+            extra_actions.append(("🧱 Inspect Block", _open_tx_block))
         if addr:
             existing = next(
                 (e for e in address_book.list_contacts(self.cfg) if e["address"] == addr),

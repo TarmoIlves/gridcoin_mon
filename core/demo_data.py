@@ -145,31 +145,37 @@ def _base_height(is_test):
 def _make_demo_block(height, is_test):
     now = _now_int()
     best = _base_height(is_test)
-    delta = max(0, best - int(height))
+    h_int = max(0, int(height))
+    delta = max(0, best - h_int)
     ts = now - delta * 90
-    is_sb = (int(height) % 960) == 0
-    bhash = f"{'99' if is_test else 'aa'}{int(height):062x}"
-    prev_h = f"{'99' if is_test else 'aa'}{max(0, int(height) - 1):062x}"
-    mag = round(140.0 + 18.0 * math.sin(height / 1400.0), 2) if not is_test else round(65.0 + 8.0 * math.cos(height / 1100.0), 2)
-    diff = round(1.85 + 0.35 * math.sin(height / 2400.0), 4) if not is_test else round(0.42 + 0.12 * math.sin(height / 1800.0), 4)
-    mag_unit = round(0.245 + 0.015 * math.cos(height / 3200.0), 5)
-    por = round(18.0 + (height % 27) * 1.45, 4) if (height % 3 != 0) else 0.0
+    is_sb = (h_int > 0) and ((h_int % 960) == 0)
+    bhash = f"{'99' if is_test else 'aa'}{h_int:062x}"
+    prev_h = f"{'99' if is_test else 'aa'}{max(0, h_int - 1):062x}" if h_int > 0 else ""
+    next_h = f"{'99' if is_test else 'aa'}{h_int + 1:062x}" if h_int < best else ""
+    mag = round(140.0 + 18.0 * math.sin(h_int / 1400.0), 2) if not is_test else round(65.0 + 8.0 * math.cos(h_int / 1100.0), 2)
+    diff = round(1.85 + 0.35 * math.sin(h_int / 2400.0), 4) if not is_test else round(0.42 + 0.12 * math.sin(h_int / 1800.0), 4)
+    mag_unit = round(0.245 + 0.015 * math.cos(h_int / 3200.0), 5)
+    por = round(18.0 + (h_int % 27) * 1.45, 4) if (h_int % 3 != 0) else 0.0
     pos = 10.0
     cpid = (DEMO_CPID_TEST if is_test else DEMO_CPID_MAIN) if por > 0 else "INVESTOR"
-    org = _DEMO_ORGS[height % len(_DEMO_ORGS)] if is_test else ""
-    cver = _DEMO_CLIENTS[height % len(_DEMO_CLIENTS)] if is_test else "5.5.0.0-unk"
-    return {
+    org = _DEMO_ORGS[h_int % len(_DEMO_ORGS)] if is_test else ""
+    cver = _DEMO_CLIENTS[h_int % len(_DEMO_CLIENTS)] if is_test else "5.5.0.0-unk"
+    blk = {
         "hash": bhash,
         "previousblockhash": prev_h,
+        "nextblockhash": next_h,
+        "merkleroot": f"77{h_int:062x}",
+        "bits": "1c0fffff",
+        "nonce": 0,
         "confirmations": delta + 1,
         "size": 1840 if not is_sb else 48200,
-        "height": int(height),
+        "height": h_int,
         "version": 15,
         "mint": round(pos + por, 4),
         "time": ts,
         "difficulty": diff,
         "flags": "proof-of-stake proof-of-research" if por > 0 else "proof-of-stake",
-        "tx": [f"cc{int(height):062x}", f"dd{int(height):062x}"],
+        "tx": [f"cc{h_int:062x}", f"dd{h_int:062x}"] + ([f"ef{h_int:062x}"] if (h_int % 4 == 0) else []),
         "IsSuperBlock": is_sb,
         "claim": {
             "version": 4,
@@ -180,9 +186,90 @@ def _make_demo_block(height, is_test):
             "research_subsidy": por,
             "magnitude": mag if por > 0 else 0.0,
             "magnitude_unit": mag_unit,
-            "quorum_hash": f"ee{int(height):062x}" if is_sb else "0" * 64,
+            "quorum_hash": f"ee{h_int:062x}" if is_sb else "0" * 64,
         },
     }
+    return blk
+
+
+def _attach_demo_decoded_txs(blk, is_test):
+    """Replace txid strings with realistic decoded Gridcoin transactions & contracts for `txinfo=True`."""
+    out = dict(blk)
+    h_int = int(blk.get("height") or 0)
+    bhash = blk.get("hash") or ""
+    ts = int(blk.get("time") or _now_int())
+    addr = "mvDemoTestWallet000000000000000001" if is_test else "S6DemoMainWallet000000000000000001"
+    dest = "mvDemoTestnetReturn000000000000003" if is_test else "S6DemoSciencePool00000000000000002"
+    txids = list(blk.get("tx") or [])
+    decoded = []
+    for idx, tid in enumerate(txids):
+        if not isinstance(tid, str):
+            decoded.append(tid)
+            continue
+        if idx == 0:
+            decoded.append({
+                "txid": tid,
+                "version": 2,
+                "time": ts,
+                "size": 248,
+                "blockhash": bhash,
+                "confirmations": int(blk.get("confirmations") or 1),
+                "vin": [{"coinbase": f"03{h_int:06x}"}],
+                "vout": [{"n": 0, "value": 0.0, "scriptPubKey": {"type": "nonstandard"}}],
+                "contracts": [],
+            })
+        elif idx == 1:
+            contracts = []
+            if blk.get("IsSuperBlock"):
+                contracts.append({
+                    "type": "superblock",
+                    "action": "add",
+                    "body": {"height": h_int, "projects": 7 if is_test else 14},
+                })
+            elif (h_int % 5) == 0:
+                contracts.append({
+                    "type": "beacon",
+                    "action": "add",
+                    "body": {"cpid": DEMO_CPID_TEST if is_test else DEMO_CPID_MAIN, "address": addr},
+                })
+            decoded.append({
+                "txid": tid,
+                "version": 3 if contracts else 2,
+                "time": ts,
+                "size": 412,
+                "blockhash": bhash,
+                "confirmations": int(blk.get("confirmations") or 1),
+                "vin": [{"txid": f"ab{h_int % 14:062x}", "vout": 0}],
+                "vout": [
+                    {"n": 0, "value": 0.0, "scriptPubKey": {"type": "nonstandard"}},
+                    {"n": 1, "value": round(1000.0 + float(blk.get("mint") or 10.0), 4), "scriptPubKey": {"type": "pubkey", "addresses": [addr]}},
+                ],
+                "contracts": contracts,
+            })
+        else:
+            contracts = []
+            if (h_int % 8) == 0:
+                contracts.append({
+                    "type": "vote",
+                    "action": "add",
+                    "body": {"title": "Whitelist Project Renewal: MilkyWay@home", "value": "Yes"},
+                })
+            decoded.append({
+                "txid": tid,
+                "version": 3 if contracts else 2,
+                "time": ts,
+                "size": 296,
+                "blockhash": bhash,
+                "confirmations": int(blk.get("confirmations") or 1),
+                "vin": [{"txid": f"ab{(h_int + 1) % 14:062x}", "vout": 1}],
+                "vout": [
+                    {"n": 0, "value": 250.0, "scriptPubKey": {"type": "pubkeyhash", "addresses": [dest]}},
+                    {"n": 1, "value": 749.999, "scriptPubKey": {"type": "pubkeyhash", "addresses": [addr]}},
+                ],
+                "contracts": contracts,
+            })
+    out["tx"] = decoded
+    return out
 
 
 def _demo_transactions(node_cfg):
@@ -293,24 +380,29 @@ def _demo_peers(is_test):
 def _demo_superblocks(lookback, cpid, is_test):
     now = _now_int()
     best = _base_height(is_test)
+    latest_sb = (best // 960) * 960
     n = max(2, min(int(lookback or 30), 120))
     base_mag = 68.0 if is_test else 142.5
     rows = []
+    ts_cur = now - 21400
     for i in range(n):
-        ts = now - i * 86400
-        h = max(100, best - i * 960)
-        dstr = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        # Realistic slight variance in superblock interval (~23.4h - 25.1h, one 29.2h late SB at i==5)
+        step_sec = 105120 if i == 5 else int(86400 + 2100 * math.sin(i * 1.1))
+        if i > 0:
+            ts_cur -= step_sec
+        h = max(960, latest_sb - i * 960)
+        dstr = datetime.datetime.fromtimestamp(ts_cur, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         entry = {
             "height": str(h),
-            "block": f"ee{h:062x}",
+            "block": f"{'99' if is_test else 'aa'}{h:062x}",
             "date": dstr,
             "wallet_version": "5.5.3.0-dev" if is_test else "5.5.0.0",
-            "total_cpids": 4120 if not is_test else 184,
+            "total_cpids": (4120 - i * 3) if not is_test else (184 - i % 4),
             "active_beacons": (1240 + int(18 * math.sin(i / 4.0))) if not is_test else (62 + i % 5),
             "inactive_beacons": 120,
             "total_magnitude": 115000.0,
             "average_magnitude": 92.4,
-            "total_projects": 14,
+            "total_projects": 7 if is_test else 14,
         }
         if cpid:
             # Gentle realistic upward trend over lookback window
@@ -318,6 +410,64 @@ def _demo_superblocks(lookback, cpid, is_test):
             entry["magnitude"] = round(mag_val, 2)
         rows.append(entry)
     return rows
+
+
+def _demo_convergence_report(is_test):
+    now = _now_int()
+    dt_str = datetime.datetime.fromtimestamp(now - 95, tz=datetime.timezone.utc).strftime("%m/%d/%y %H:%M:%S UTC")
+    cnt = 4 if is_test else 6
+    prefix = "mvDemoScraper" if is_test else "S6DemoScraper"
+    inc = [f"{prefix}{i:02d}{'0' * 19}" for i in range(1, cnt + 1)]
+    conv_projs = [
+        "MilkyWay@home",
+        "Einstein@Home",
+        "World_Community_Grid",
+        "Rosetta@home",
+        "Asteroids@home",
+        "PrimeGrid",
+    ]
+    return {
+        "superblock_well_formed": True,
+        "convergence_timestamp": now - 95,
+        "convergence_datetime": dt_str,
+        "excluded_projects": ["ExampleOfflineProject"] if not is_test else [],
+        "greylisted_projects": [
+            {"project_name": "Rosetta@home", "status": "Automatically Greylisted"},
+        ],
+        "included_scrapers": inc,
+        "excluded_scrapers": [],
+        "scrapers_not_publishing": [],
+        "converged_projects": conv_projs,
+    }
+
+
+def _demo_list_manifests(is_test):
+    now = _now_int()
+    cnt = 4 if is_test else 6
+    prefix = "mvDemoScraper" if is_test else "S6DemoScraper"
+    shared_content = "77a7f8de70112799713f717d70083fc27f36c843fd2364956ad3f26d1ecb47e6"
+    out = {}
+    for i in range(1, cnt + 1):
+        addr = f"{prefix}{i:02d}{'0' * 19}"
+        dt_s = datetime.datetime.fromtimestamp(now - 95 - i * 18, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        out[f"aa{i:062x}"] = {
+            "scraper (manifest) address": addr,
+            "manifest datetime": dt_s,
+            "manifest content hash": shared_content,
+        }
+    return out
+
+
+def _demo_contract_average(is_test):
+    scale = 0.25 if is_test else 1.0
+    return {
+        "MilkyWay@home": {"avg_rac": round(162400.0 * scale, 1), "total_rac": round(58400000.0 * scale, 1), "cpid_count": int(360 * scale) or 18},
+        "Einstein@Home": {"avg_rac": round(218500.0 * scale, 1), "total_rac": round(91800000.0 * scale, 1), "cpid_count": int(420 * scale) or 21},
+        "World Community Grid": {"avg_rac": round(94200.0 * scale, 1), "total_rac": round(48900000.0 * scale, 1), "cpid_count": int(519 * scale) or 26},
+        "Rosetta@home": {"avg_rac": round(41300.0 * scale, 1), "total_rac": round(11900000.0 * scale, 1), "cpid_count": int(288 * scale) or 14},
+        "Asteroids@home": {"avg_rac": round(112600.0 * scale, 1), "total_rac": round(26100000.0 * scale, 1), "cpid_count": int(232 * scale) or 11},
+        "PrimeGrid": {"avg_rac": round(385000.0 * scale, 1), "total_rac": round(142500000.0 * scale, 1), "cpid_count": int(370 * scale) or 19},
+    }
 
 
 def demo_rpc_call(node_cfg, method, params=None):
@@ -391,14 +541,16 @@ def demo_rpc_call(node_cfg, method, params=None):
             "pending_reward": 0.0 if is_inv else (184.60 if not is_test else 412.80),
         }
     if m == "beaconstatus":
-        if is_inv:
+        req_cpid = str(p[0]).strip() if (p and str(p[0]).strip()) else cpid
+        if is_inv and not (p and str(p[0]).strip()):
             return {"status": "Investor", "active": []}
         return {
             "active": [{
-                "cpid": cpid,
+                "cpid": req_cpid,
                 "address": "mvDemoTestWallet000000000000000001" if is_test else "S6DemoMainWallet000000000000000001",
                 "age": 42 * 86400,
                 "timestamp": now - 42 * 86400,
+                "expiration": now + 138 * 86400,
                 "renewable": False,
                 "status": "active",
             }],
@@ -422,14 +574,40 @@ def demo_rpc_call(node_cfg, method, params=None):
         return f"{'99' if is_test else 'aa'}{h:062x}"
     if m == "getblock":
         bh = str(p[0]) if p else ""
-        try:
-            h = int(bh[2:], 16) if len(bh) == 64 else best
-        except ValueError:
-            h = best
-        return _make_demo_block(h, is_test)
+        txinfo = bool(p[1]) if len(p) >= 2 else False
+        # Only match synthetic block hashes (aa... / 99... / ee...); reject non-block hashes so TxID fallback works!
+        if len(bh) == 64 and bh[:2].lower() in ("aa", "99", "ee"):
+            try:
+                h = int(bh[2:], 16)
+            except ValueError:
+                raise RuntimeError("Block not found")
+            blk = _make_demo_block(h, is_test)
+            if txinfo:
+                blk = _attach_demo_decoded_txs(blk, is_test)
+            return blk
+        raise RuntimeError("Block not found")
     if m == "getblockbynumber":
         h = int(p[0]) if p else best
-        return _make_demo_block(h, is_test)
+        txinfo = bool(p[1]) if len(p) >= 2 else False
+        blk = _make_demo_block(h, is_test)
+        if txinfo:
+            blk = _attach_demo_decoded_txs(blk, is_test)
+        return blk
+    if m == "getrawtransaction":
+        tid = str(p[0] or "").strip().lower() if p else ""
+        if len(tid) == 64 and tid[:2] in ("11", "cc", "dd", "ef"):
+            try:
+                h = int(tid[2:], 16)
+            except ValueError:
+                h = best
+            blk = _attach_demo_decoded_txs(_make_demo_block(h, is_test), is_test)
+            for tx in blk["tx"]:
+                if isinstance(tx, dict) and tx.get("txid", "").lower() == tid:
+                    return tx
+            tx0 = dict(blk["tx"][0])
+            tx0["txid"] = tid
+            return tx0
+        raise RuntimeError("No information available about transaction")
     if m == "listtransactions":
         txs = _demo_transactions(node_cfg)
         limit = int(p[1]) if len(p) >= 2 else 40
@@ -446,7 +624,7 @@ def demo_rpc_call(node_cfg, method, params=None):
             "Pending Superblock Height": ((best // 960) + 1) * 960,
         }
     if m == "explainmagnitude":
-        if is_inv:
+        if is_inv and not (p and str(p[0]).strip()):
             return []
         scale = 0.48 if is_test else 1.0
         return [
@@ -499,6 +677,14 @@ def demo_rpc_call(node_cfg, method, params=None):
         lookback = int(p[0]) if p else 14
         req_cpid = str(p[2]) if len(p) >= 3 else ""
         return _demo_superblocks(lookback, req_cpid, is_test)
+    if m == "convergencereport":
+        return _demo_convergence_report(is_test)
+    if m == "listmanifests":
+        return _demo_list_manifests(is_test)
+    if m == "currentcontractaverage":
+        return _demo_contract_average(is_test)
+    if m == "getblockcount":
+        return best
     if m == "listpolls":
         inc_fin = bool(p[0]) if p else False
         polls = [

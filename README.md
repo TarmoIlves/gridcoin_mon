@@ -62,7 +62,9 @@ A fast, zero-pip-dependency **GTK 4 Desktop GUI** (`gridcoin-gtk`) and **interac
   - Concurrent **`6: Fleet`** tab polling all configured Mainnet + Testnet + remote nodes in parallel while keeping `GRC` and `tGRC` totals strictly separate.
 - **Full Mainnet + Testnet Side-by-Side Support:**
   - INI section-aware `gridcoinresearch.conf` (`[main]`/`[test]`) and shared `-datadir` + `testnet/` `.cookie`/`debug.log` discovery, prominent amber `TESTNET` badges, mandatory `ORG` + `CLIENT` columns in Testnet Recent Blocks, and safe detection of source-compiled dev builds.
-- **Backend Diagnostics (`i`, `>` & `F`):**
+- **Backend Diagnostics (`i`, `>`, `h`/`#`, `Z` & `F`):**
+  - **Universal On-Chain Explorer (`h` / `#`):** O(1) lookup by block height, 64-char block hash or **TxID**, **32-char CPID Researcher Inspector** (`beaconstatus` + `explainmagnitude` + 30-SB magnitude history + est. GRC/day), or **UTC Date binary search** (`YYYY-MM-DD [HH:MM]`), with `← Prev` / `Next →` / `◀ Prev SB` / `Next SB ▶` navigation, decoded block **transactions & Gridcoin contracts** (`getblock ..., true`, no `txindex=1` required), and direct `🧱 Inspect Block` jump from any confirmed transaction.
+  - **Superblock Analysis & Scraper Convergence (`Z`):** Superblock health & overdue detection, configurable historical cadence (`14/30/60/90` SBs) with late-interval (>28h) flags, **Compare Any 2 Superblocks** diff, live `convergencereport` + `listmanifests` scraper addresses/timestamps/content hashes, and `currentcontractaverage` + `explainmagnitude` project comparison.
   - Daemon Info inspector (version, uptime, sync, superblock, optional `getclockstats` Network Time Quorum, official GitHub release Leisure/MANDATORY check), interactive **RPC Console** (redacting sensitive commands), **`gridcoinresearch.conf` Editor & Live Addnode Health Checker (`F`)** (curated `[main]`/`[test]` options with descriptions, lossless comment/section preservation, atomic `0600` + `.bak` save locally or over SSH, concurrent DNS + TCP P2P + live peer addnode reachability probe, one-click dead-node pruning, Paste & Test list import, and live `addnode` RPC apply), Peer Management (`addnode` / `disconnectnode` / `setban`), Graceful Daemon Stop (`W`), and live filterable **`debug.log`** viewer.
 - **Zero Third-Party `pip` Dependencies:** `core/` and `cli/` use Python 3.9+ standard library only; `gui/` uses system PyGObject GTK 4 only.
 
@@ -167,7 +169,7 @@ On your headless Linux server running `gridcoinresearchd`:
 | `←` / `→` | Switch previous / next configured node |
 | `↑` / `↓` (`j` / `k`) | Move row selection (TUI) |
 | `Enter` / `Space` / `v` | Inspect selected item (or open selected node on `6: Fleet`) |
-| `G` | Open **On-Chain Statistics & Analytics Charts** (GTK 4 Cairo / TUI `btop`) |
+| `G` / `h` (`#`) / `Z` | **Statistics & Charts** · **Block Lookup (Height/Hash)** · **Superblock Analysis** |
 | `U` / `R` / `S` / `C` | Unlock/Lock · Receive & QR · Send GRC · UTXO & Coin Control |
 | `A` / `P` / `Y` / `B` / `K` | Address Book · Passphrase/Encrypt · Sign/Verify · Beacon · Backup |
 | `M` / `D` / `V` / `N` / `e` | MRC Claim · Side-Stakes · Vote Poll · Create Poll · Export CSV/JSON |

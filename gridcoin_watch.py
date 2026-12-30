@@ -15,6 +15,7 @@ from cli.terminal_dialogs import (
     prompt_backup_wallet,
     prompt_banned_peers,
     prompt_beacon_status,
+    prompt_block_explorer,
     prompt_conf_editor,
     prompt_create_poll,
     prompt_export_transactions,
@@ -29,6 +30,7 @@ from cli.terminal_dialogs import (
     prompt_sign_verify,
     prompt_ssh_secret,
     prompt_stop_daemon,
+    prompt_superblock_analysis,
     prompt_utxo_health,
     prompt_wallet_security,
     prompt_wallet_unlock,
@@ -405,16 +407,32 @@ def main():
                             toast, toast_until = msg[:40], time.monotonic() + 3.0
                             trigger_poll()
                         continue
+                    node, _ = active_node()
+                    is_test = bool(((snap or {}).get("summary") or {}).get("is_testnet")) or node.get("network") == "testnet"
+                    if tkey == "blocks":
+                        term.leave()
+                        prompt_block_explorer(
+                            node,
+                            initial_block=it,
+                            is_testnet=is_test,
+                            summary=(snap or {}).get("summary", {}),
+                        )
+                        term.enter()
+                        last_frame = ""
+                        continue
                     title = (
-                        f"Block #{it.get('height', 0):,}" if tkey == "blocks"
-                        else f"Transaction {it.get('txid_short', '')}" if tkey == "transactions"
+                        f"Transaction {it.get('txid_short', '')}" if tkey == "transactions"
                         else f"Peer {it.get('addr', '')}" if tkey == "peers"
                         else f"Project {it.get('display_name', '')}"
                     )
-                    node, _ = active_node()
-                    is_test = bool(((snap or {}).get("summary") or {}).get("is_testnet")) or node.get("network") == "testnet"
                     term.leave()
-                    msg = show_detail_inspector(title, it, cfg=cfg if tkey == "transactions" else None, is_testnet=is_test)
+                    msg = show_detail_inspector(
+                        title,
+                        it,
+                        cfg=cfg if tkey == "transactions" else None,
+                        is_testnet=is_test,
+                        node_cfg=node if tkey == "transactions" else None,
+                    )
                     term.enter()
                     last_frame = ""
                     if msg:
@@ -490,6 +508,20 @@ def main():
             elif action == "STATISTICS":
                 node, _ = active_node()
                 run_btop_charts(node, cfg=cfg, summary=(snap or {}).get("summary", {}))
+                last_frame = ""
+            elif action == "BLOCK_LOOKUP":
+                node, _ = active_node()
+                is_test = bool(((snap or {}).get("summary") or {}).get("is_testnet")) or node.get("network") == "testnet"
+                term.leave()
+                prompt_block_explorer(node, is_testnet=is_test, summary=(snap or {}).get("summary", {}))
+                term.enter()
+                last_frame = ""
+            elif action == "SUPERBLOCK_ANALYSIS":
+                node, _ = active_node()
+                is_test = bool(((snap or {}).get("summary") or {}).get("is_testnet")) or node.get("network") == "testnet"
+                term.leave()
+                prompt_superblock_analysis(node, summary=(snap or {}).get("summary", {}), is_testnet=is_test)
+                term.enter()
                 last_frame = ""
             elif action == "WALLET_BEACON":
                 node, _ = active_node()

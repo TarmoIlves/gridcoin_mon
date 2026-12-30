@@ -107,8 +107,8 @@ class _StickyTablePanel(Gtk.Box):
             self.rows_box.append(row)
 
 
-class BlocksPanel(_StickyTablePanel):
-    """Tab 1: Recent Blocks (automatically adds mandatory ORG & CLIENT columns on testnet)."""
+class BlocksPanel(Gtk.Box):
+    """Tab 1: Quick Block Lookup + Superblock Analysis bar + Recent Blocks table."""
 
     _MAINNET_COLS = [
         ("HEIGHT", 1.0, 90, False),
@@ -133,11 +133,43 @@ class BlocksPanel(_StickyTablePanel):
         ("BLOCK HASH", 0.0, 140, True),
     ]
 
-    def __init__(self, on_inspect=None):
-        super().__init__(columns=self._MAINNET_COLS, on_inspect=on_inspect)
+    def __init__(self, on_inspect=None, on_lookup=None, on_superblock_analysis=None):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
+        self._on_lookup = on_lookup
+        self._on_sb = on_superblock_analysis
+
+        top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.e_lookup = Gtk.Entry(hexpand=True)
+        self.e_lookup.set_valign(Gtk.Align.CENTER)
+        self.e_lookup.set_placeholder_text("Explorer: height, hash/TxID, 32-char CPID, YYYY-MM-DD date, 'latest', or 'superblock'  (h / #)")
+        self.e_lookup.connect("activate", self._submit_lookup)
+
+        btn_go = Gtk.Button(label="🔍 Lookup Block")
+        btn_go.add_css_class("mini-btn")
+        btn_go.set_valign(Gtk.Align.CENTER)
+        btn_go.set_tooltip_text("Fetch and inspect any block by height or hash (h / #)")
+        btn_go.connect("clicked", self._submit_lookup)
+
+        btn_sb = Gtk.Button(label="🔬 Superblocks")
+        btn_sb.add_css_class("mini-btn")
+        btn_sb.set_valign(Gtk.Align.CENTER)
+        btn_sb.set_tooltip_text("Open Superblock Analysis & Scraper Convergence (Z)")
+        btn_sb.connect("clicked", lambda *_: self._on_sb() if self._on_sb else None)
+
+        for w_item in (self.e_lookup, btn_go, btn_sb):
+            top_bar.append(w_item)
+        self.append(top_bar)
+
+        self.table = _StickyTablePanel(columns=self._MAINNET_COLS, on_inspect=on_inspect)
+        self.append(self.table)
+
+    def _submit_lookup(self, *_):
+        if self._on_lookup:
+            q = self.e_lookup.get_text().strip()
+            self._on_lookup(q)
 
     def update(self, blocks, is_testnet=False):
-        self._set_columns(self._TESTNET_COLS if is_testnet else self._MAINNET_COLS)
+        self.table._set_columns(self._TESTNET_COLS if is_testnet else self._MAINNET_COLS)
 
         def _build(b):
             btype = b.get("type") or "PoS"
@@ -166,7 +198,7 @@ class BlocksPanel(_StickyTablePanel):
             ])
             return cells
 
-        self.render_rows(blocks, _build, empty_text="Waiting for block data from gridcoinresearchd...")
+        self.table.render_rows(blocks, _build, empty_text="Waiting for block data from gridcoinresearchd...")
 
 
 class TransactionsPanel(Gtk.Box):

@@ -235,15 +235,21 @@ def _render_blocks_table(blocks, sel_idx, max_rows, inner, pal, is_testnet=False
         if show_hash:
             cols.append(("HASH", max(14, inner - fixed), "left"))
 
+    sub = truncate_ansi(
+        f"  {BOLD}{CYAN}[h/#: Lookup Block]{RESET}  {BOLD}{CYAN}[Z: Superblock Analysis]{RESET}  "
+        f"{GRAY}[Enter: Inspect]{RESET}",
+        inner,
+    )
     hdr = "  " + " ".join(pad_ansi(f"{BOLD}{pal['muted']}{t}{RESET}", w, al) for t, w, al in cols)
-    out = [(hdr, "")]
+    out = [(sub, ""), (hdr, "")]
     if not blocks:
         out.append((f"  {pal['muted']}No blocks loaded yet.{RESET}", ""))
         return out
 
+    data_budget = max(1, max_rows - 1)
     sel = max(0, min(sel_idx, len(blocks) - 1))
-    start = max(0, sel - max_rows + 1) if sel >= max_rows else 0
-    window = blocks[start:start + max_rows]
+    start = max(0, sel - data_budget + 1) if sel >= data_budget else 0
+    window = blocks[start:start + data_budget]
 
     for i, b in enumerate(window):
         real_i = start + i
@@ -394,7 +400,7 @@ def _render_research_table(research, sel_idx, max_rows, inner, pal):
     ss_cnt = len(r.get("sidestakes") or [])
     ss_lbl = f"D: Side-Stakes({ss_cnt})" if ss_cnt else "D: Side-Stakes"
     sb_line = truncate_ansi(
-        f"  {BOLD}{CYAN}[M: MRC]{RESET} {BOLD}{CYAN}[{ss_lbl}]{RESET}  "
+        f"  {BOLD}{CYAN}[Z: Superblocks]{RESET} {BOLD}{CYAN}[M: MRC]{RESET} {BOLD}{CYAN}[{ss_lbl}]{RESET}  "
         f"{GRAY}SB:{RESET} {CYAN}#{sb.get('height', 0):,}{RESET} "
         f"{GRAY}({sb.get('age_str', 'N/A')}){RESET}  "
         f"{GRAY}Mag:{RESET} {BOLD}{pal['accent']}{float(r.get('total_magnitude') or 0.0):.2f}{RESET}",

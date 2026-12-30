@@ -24,7 +24,7 @@ def show_help_view():
         pass
 
 
-def show_detail_inspector(title, item, cfg=None, is_testnet=False):
+def show_detail_inspector(title, item, cfg=None, is_testnet=False, node_cfg=None):
     from core import address_book
 
     _clear_screen()
@@ -38,14 +38,25 @@ def show_detail_inspector(title, item, cfg=None, is_testnet=False):
         print(f"{GRAY}... ({len(lines) - 45} more lines truncated){RESET}")
 
     tx_addr = str(item.get("address") or "").strip() if (isinstance(item, dict) and item.get("txid")) else ""
+    tx_bhash = str(item.get("blockhash") or "").strip() if (isinstance(item, dict) and item.get("txid")) else ""
+    actions = []
+    existing = None
     if cfg is not None and tx_addr:
         existing = next((e for e in address_book.list_contacts(cfg) if e["address"] == tx_addr), None)
         act_lbl = "Edit contact in Address Book" if existing else "Save address to Address Book"
+        actions.append(f"[a] {act_lbl} ({tx_addr})")
+    if node_cfg is not None and tx_bhash:
+        actions.append("[b] Inspect Block")
+
+    if actions:
         try:
-            cmd = input(f"\n{GRAY}[a] {act_lbl} ({tx_addr})  |  [Enter] Return: {RESET}").strip().lower()
+            cmd = input(f"\n{GRAY}{'  |  '.join(actions)}  |  [Enter] Return: {RESET}").strip().lower()
         except (EOFError, KeyboardInterrupt):
             return ""
-        if cmd == "a":
+        if cmd == "b" and node_cfg is not None and tx_bhash:
+            prompt_block_explorer(node_cfg, initial_query=tx_bhash, is_testnet=is_testnet)
+            return ""
+        if cmd == "a" and cfg is not None and tx_addr:
             def_lbl = existing["label"] if existing else str(item.get("label") or "")
             def_note = existing.get("note", "") if existing else ""
             def_net = existing["network"] if existing else ("testnet" if is_testnet else "mainnet")
@@ -2012,4 +2023,666 @@ def prompt_conf_editor(node_cfg, is_testnet=False):
             notice = msg
             continue
         notice = "Tip: use 1-6 for tabs, e1..e6 to edit an option, n for Addnode Checker, s to Save"
+
+
+def _show_decoded_tx_tui(node_cfg, tx_summary, is_testnet=False, summary=None):
+    """Display a decoded transaction (inputs, outputs, Gridcoin contracts & JSON) in TUI."""
+    unit = "tGRC" if is_testnet else "GRC"
+    show_json = False
+    while True:
+        _clear_screen()
+        tid_s = tx_summary.get("txid_short") or str(tx_summary.get("txid") or "")[:16]
+        print(f"{BOLD}{BRIGHT_CYAN}DECODED TRANSACTION — {tid_s}{RESET}  [{BRIGHT_GREEN}{tx_summary.get('kind', 'Tx')}{RESET}]\n")
+        if show_json:
+            lines = json.dumps(tx_summary.get("raw") or tx_summary, indent=2, default=str).splitlines()
+            for ln in lines[:48]:
+                print(ln)
+            if len(lines) > 48:
+                print(f"{GRAY}... ({len(lines) - 48} more lines truncated){RESET}")
+        else:
+            print(f"  {GRAY}{'TxID:':<18}{RESET} {tx_summary.get('txid', '-')}")
+            print(f"  {GRAY}{'Confirmations:':<18}{RESET} {int(tx_summary.get('confirmations') or 0):,}")
+            print(f"  {GRAY}{'Inputs / Outputs:':<18}{RESET} {tx_summary.get('vin_count', 0)} in / {tx_summary.get('vout_count', 0)} out")
+            print(f"  {GRAY}{'Total Output:':<18}{RESET} {BRIGHT_GREEN}{float(tx_summary.get('total_out') or 0.0):,.8f} {unit}{RESET}")
+            if tx_summary.get("blockhash"):
+                print(f"  {GRAY}{'Block Hash:':<18}{RESET} {tx_summary['blockhash']}")
+            contracts = tx_summary.get("contracts") or []
+            if contracts:
+                print(f"\n  {BOLD}Gridcoin Contracts ({len(contracts)}):{RESET}")
+                for c in contracts:
+                    print(f"    {BRIGHT_CYAN}{c['type']}{RESET} ({c.get('action') or 'payload'}): {c.get('summary', '')}")
+            outputs = tx_summary.get("outputs") or []
+            if outputs:
+                print(f"\n  {BOLD}Outputs ({len(outputs)}):{RESET}")
+                for vo in outputs[:20]:
+                    val = float(vo.get("value") or 0.0)
+                    print(f"    {GRAY}#{vo.get('n', 0):<2}{RESET} {vo.get('address_display', '-'):<40} {BRIGHT_GREEN if val > 0 else GRAY}{val:>16,.8f} {unit}{RESET}")
+        bhash = str(tx_summary.get("blockhash") or "").strip()
+        opts = ["[j] Toggle JSON"]
+        if bhash:
+            opts.append("[b] Open Block")
+        opts.append("[Enter] Back")
+        try:
+            cmd = input(f"\n{GRAY}{'  '.join(opts)}: {RESET}").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return
+        if not cmd or cmd == "q":
+            return
+        if cmd == "j":
+            show_json = not show_json
+        elif cmd == "b" and bhash:
+            prompt_block_explorer(node_cfg, initial_query=bhash, is_testnet=is_testnet, summary=summary)
+            return
+
+
+def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=None):
+    """Interactive cooked-mode CPID Researcher Inspector (1:1 GTK 4 parity)."""
+    from core import block_explorer
+
+    cpid = str(initial_cpid or "").strip().lower()
+    if not cpid:
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}CPID RESEARCHER INSPECTOR{RESET}\n")
+        try:
+            cpid = input("Enter 32-char CPID (Enter to cancel): ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+        if not cpid:
+            return ""
+
+    tab = 1  # 1=Overview+Projects, 2=History, 3=Raw JSON
+    hist_chart_mode = False
+    unit = "tGRC" if is_testnet else "GRC"
+    data = None
+    notice = ""
+
+    def _load(target_cpid):
+        nonlocal data, notice, cpid
+        cpid = target_cpid.strip().lower()
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}CPID RESEARCHER INSPECTOR{RESET}\n")
+        print(f"{GRAY}Querying beacon, explainmagnitude & superblock history for {cpid}...{RESET}")
+        res, err = block_explorer.fetch_cpid_inspection(node_cfg, cpid, lookback=30, timeout=12.0)
+        if err or not res:
+            data = None
+            notice = err or "CPID lookup failed."
+        else:
+            data = res
+            notice = ""
+
+    _load(cpid)
+    while True:
+        _clear_screen()
+        tabs = "  ".join(
+            f"{BOLD}{BRIGHT_CYAN}[{i}: {nm}]{RESET}" if i == tab else f"{GRAY}[{i}: {nm}]{RESET}"
+            for i, nm in ((1, "Overview & Projects"), (2, "History"), (3, "Raw JSON"))
+        )
+        print(f"{BOLD}{BRIGHT_CYAN}CPID INSPECTOR — {cpid}{RESET}")
+        print(f"{tabs}\n")
+        if notice:
+            print(f"{BRIGHT_RED}{notice}{RESET}\n")
+        if data:
+            if tab == 1:
+                b = data["beacon"]
+                b_col = BRIGHT_GREEN if "active" in b["status"].lower() else BRIGHT_YELLOW
+                print(f"  {GRAY}{'Beacon Status:':<22}{RESET} {b_col}{b['status']}{RESET}")
+                print(f"  {GRAY}{'Beacon Address:':<22}{RESET} {b['address']}")
+                print(f"  {GRAY}{'Magnitude:':<22}{RESET} {BRIGHT_CYAN}{data['magnitude']:.2f}{RESET}  (Min {data['mag_min']:.2f} / Avg {data['mag_avg']:.2f} / Max {data['mag_max']:.2f})")
+                print(f"  {GRAY}{'Est. Earnings:':<22}{RESET} {BRIGHT_GREEN}{data['est_daily_grc']:,.2f} {unit}/day{RESET}  •  {data['est_monthly_grc']:,.1f} {unit}/mo")
+                projs = data.get("projects") or []
+                print(f"\n  {BOLD}BOINC Projects ({len(projs)}):{RESET}")
+                if not projs:
+                    print(f"  {GRAY}(No project breakdown returned){RESET}")
+                else:
+                    # 1:1 TUI proportional distribution bar (mirrors GTK 4 Donut Chart)
+                    active_p = [p for p in projs if float(p.get("magnitude") or 0.0) > 0]
+                    tot_pm = sum(float(p["magnitude"]) for p in active_p)
+                    if active_p and tot_pm > 0:
+                        from cli.terminal_box import get_terminal_size
+                        from cli.terminal_theme import BRIGHT_MAGENTA, CYAN, GREEN, MAGENTA, YELLOW
+                        bar_colors = (BRIGHT_CYAN, BRIGHT_GREEN, BRIGHT_MAGENTA, BRIGHT_YELLOW, BRIGHT_RED, CYAN, GREEN, YELLOW, MAGENTA)
+                        tw, _th = get_terminal_size()
+                        bar_w = max(36, min(68, tw - 8))
+                        segs = []
+                        used = 0
+                        for idx, p in enumerate(active_p):
+                            col = bar_colors[idx % len(bar_colors)]
+                            frac = float(p["magnitude"]) / tot_pm
+                            w_seg = max(1, int(round(frac * bar_w))) if idx < len(active_p) - 1 else max(1, bar_w - used)
+                            if used + w_seg > bar_w:
+                                w_seg = max(0, bar_w - used)
+                            if w_seg > 0:
+                                segs.append(f"{col}{'█' * w_seg}{RESET}")
+                                used += w_seg
+                        print(f"  [{''.join(segs)}]")
+                        leg_bits = [
+                            f"{bar_colors[i % len(bar_colors)]}■{RESET} {p['project'][:14]} {p['share_pct']:.0f}%"
+                            for i, p in enumerate(active_p[:6])
+                        ]
+                        if len(active_p) > 6:
+                            leg_bits.append(f"{GRAY}+{len(active_p) - 6} more{RESET}")
+                        print(f"  {'  '.join(leg_bits)}\n")
+                    print(f"  {GRAY}{'PROJECT':<26} {'RAC':>12} {'MAG':>9} {'SHARE':>7}{RESET}")
+                    for p in projs[:20]:
+                        print(f"  {BRIGHT_CYAN}{p['project'][:26]:<26}{RESET} {p['rac']:>12,.1f} {p['magnitude']:>9.2f} {p['share_pct']:>6.1f}%")
+            elif tab == 2:
+                from cli.terminal_box import get_terminal_size
+                from cli.terminal_charts import render_area_chart, supports_braille, supports_truecolor
+
+                hist = data.get("history") or []
+                tr = data.get("trend") or block_explorer.compute_linear_trend(
+                    [r["magnitude"] for r in reversed(hist)], step_unit="SB", unit_label="mag"
+                )
+                t_col = BRIGHT_GREEN if tr["direction"] == "rising" else (BRIGHT_RED if tr["direction"] == "falling" else GRAY)
+                mode_lbl = "Chart + Trend" if hist_chart_mode else "Table"
+                print(f"  {GRAY}View:{RESET} {BRIGHT_CYAN}{mode_lbl}{RESET}  |  {t_col}{tr['summary']}{RESET}\n")
+                if hist_chart_mode:
+                    chron = list(reversed(hist))
+                    vals = [float(r["magnitude"]) for r in chron]
+                    lbls = [(r.get("date") or f"#{r['height']}")[5:10] if len(r.get("date") or "") >= 10 else f"#{r['height']}" for r in chron]
+                    tw, th = get_terminal_size()
+                    ch_lines = render_area_chart(
+                        vals,
+                        lbls,
+                        width=max(64, tw - 4),
+                        height=max(8, min(14, th - 12)),
+                        gradient="cyan",
+                        use_braille=supports_braille(),
+                        truecolor=supports_truecolor(),
+                        unit_suffix="",
+                    )
+                    for ln in ch_lines:
+                        print("  " + ln)
+                else:
+                    print(f"  {GRAY}{'ROW':>3}  {'HEIGHT':>10}  {'DATE (UTC)':<19}  {'MAGNITUDE':>10}  {'DELTA':>8}{RESET}")
+                    for idx, r in enumerate(hist[:22], 1):
+                        dv = r.get("delta")
+                        ds = f"{dv:+.2f}" if dv is not None else "-"
+                        dc = BRIGHT_GREEN if (dv or 0) > 0 else (BRIGHT_RED if (dv or 0) < 0 else GRAY)
+                        print(f"  {GRAY}{idx:>3}{RESET}  {BRIGHT_CYAN}{r['height']:>10,}{RESET}  {(r.get('date') or '-')[:19]:<19}  {r['magnitude']:>10.2f}  {dc}{ds:>8}{RESET}")
+            else:
+                lines = json.dumps(data.get("raw") or {}, indent=2, default=str).splitlines()
+                for ln in lines[:45]:
+                    print(ln)
+                if len(lines) > 45:
+                    print(f"{GRAY}... ({len(lines) - 45} more lines truncated){RESET}")
+
+        v_hint = "  [v] Table/Chart" if tab == 2 else ""
+        print(f"\n{GRAY}Commands: [1-3] Tabs{v_hint}  [g <cpid>] Lookup Another CPID  [i <row|height>] Inspect SB  [Enter] Back{RESET}")
+        try:
+            cmd = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+        if not cmd or cmd.lower() == "q":
+            return ""
+        low = cmd.lower()
+        if low in ("1", "2", "3"):
+            tab = int(low)
+        elif low == "v":
+            tab = 2
+            hist_chart_mode = not hist_chart_mode
+        elif low.startswith("g"):
+            arg = cmd[2:].strip() if low.startswith("g ") else ""
+            if not arg:
+                try:
+                    arg = input("32-char CPID: ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    continue
+            if arg:
+                _load(arg)
+        elif low.startswith("i") and data:
+            arg = cmd[2:].strip() if low.startswith("i ") else ""
+            hist = data.get("history") or []
+            th = None
+            if arg.isdigit():
+                num = int(arg)
+                th = hist[num - 1]["height"] if 1 <= num <= len(hist) else num
+            elif hist:
+                th = hist[0]["height"]
+            if th:
+                prompt_block_explorer(node_cfg, initial_query=str(th), is_testnet=is_testnet, summary=summary)
+
+
+def prompt_block_explorer(node_cfg, initial_block=None, initial_query=None, is_testnet=False, summary=None):
+    """Interactive cooked-mode Universal Block / TxID / CPID / Date Explorer (1:1 GTK 4 parity)."""
+    from core import block_explorer
+
+    cur_blk = None
+    decoded_txs = None
+    notice = ""
+    view_mode = "details"  # details | txs | json
+    unit = "tGRC" if is_testnet else "GRC"
+
+    def _run_universal(q):
+        nonlocal cur_blk, decoded_txs, notice, view_mode
+        kind, val, perr = block_explorer.parse_block_query(q)
+        if perr:
+            notice = perr
+            return False
+        if kind == "cpid":
+            prompt_cpid_inspector(node_cfg, initial_cpid=val, is_testnet=is_testnet, summary=summary)
+            return True
+        rtype, payload, err = block_explorer.universal_lookup(node_cfg, q, timeout=12.0)
+        if err or not payload:
+            notice = f"Lookup failed: {err or 'Not found'}"
+            return False
+        if rtype == "tx":
+            _show_decoded_tx_tui(node_cfg, payload, is_testnet=is_testnet, summary=summary)
+            return True
+        cur_blk = payload
+        decoded_txs = None
+        view_mode = "details"
+        return True
+
+    if isinstance(initial_block, dict) and initial_block:
+        raw = initial_block.get("raw") if isinstance(initial_block.get("raw"), dict) else initial_block
+        cur_blk = block_explorer.normalize_block_detail(raw)
+    elif initial_query is not None and str(initial_query).strip():
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}BLOCK EXPLORER{RESET}\n")
+        print(f"{GRAY}Looking up '{initial_query}'...{RESET}")
+        _run_universal(str(initial_query).strip())
+        if cur_blk is None and not notice:
+            return ""
+    else:
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}UNIVERSAL EXPLORER — BLOCK / TXID / CPID / DATE{RESET}\n")
+        print(f"{GRAY}Enter height (3400000), 64-char hash/TxID, 32-char CPID, date (2026-12-25), 'latest', or 'superblock'.{RESET}")
+        try:
+            q = input("Query (Enter to cancel): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+        if not q:
+            return ""
+        print(f"{GRAY}Looking up '{q}'...{RESET}")
+        ok = _run_universal(q)
+        if not ok:
+            print(f"\n{BRIGHT_RED}{notice}{RESET}")
+            try:
+                input("Press Enter to return...")
+            except (EOFError, KeyboardInterrupt):
+                pass
+            return ""
+        if cur_blk is None:
+            return ""
+
+    while True:
+        _clear_screen()
+        if cur_blk:
+            h = int(cur_blk.get("height") or 0)
+            btype = cur_blk.get("type") or "PoS"
+            badge = f"{BRIGHT_CYAN}★ SUPERBLOCK{RESET}" if cur_blk.get("is_superblock") else f"{BRIGHT_GREEN}{btype}{RESET}"
+            print(f"{BOLD}{BRIGHT_CYAN}BLOCK EXPLORER — #{h:,}{RESET}  [{badge}]  {GRAY}(view: {view_mode}){RESET}")
+            if notice:
+                print(f"{BRIGHT_YELLOW}{notice}{RESET}")
+            print()
+            if view_mode == "details":
+                for k, v in block_explorer.build_block_summary_pairs(cur_blk, is_testnet=is_testnet):
+                    print(f"  {GRAY}{k + ':':<24}{RESET} {v}")
+            elif view_mode == "txs":
+                if decoded_txs is None:
+                    print(f"  {GRAY}Decoding transactions & Gridcoin contracts...{RESET}")
+                    dec, derr = block_explorer.fetch_block_transactions(node_cfg, cur_blk, timeout=12.0)
+                    if derr:
+                        print(f"  {BRIGHT_RED}Decode error: {derr}{RESET}")
+                        decoded_txs = []
+                    else:
+                        decoded_txs = dec
+                print(f"  {BOLD}Decoded Transactions in block #{h:,} ({len(decoded_txs)}):{RESET}\n")
+                if not decoded_txs:
+                    print(f"  {GRAY}(No transactions listed){RESET}")
+                else:
+                    for idx, tx in enumerate(decoded_txs[:30], 1):
+                        kc = BRIGHT_CYAN if tx.get("contracts") else (BRIGHT_GREEN if tx.get("is_coinstake") else GRAY)
+                        extra = tx["contracts"][0]["summary"] if tx.get("contracts") else tx.get("txid_short", "")
+                        tot_o = float(tx.get("total_out") or 0.0)
+                        out_s = f"{tot_o:,.4f} {unit}" if tot_o > 0 else "-"
+                        print(f"  {GRAY}{idx:>2}.{RESET} {kc}{tx.get('kind', 'Tx'):<18}{RESET} {extra[:36]:<36} {out_s:>16}")
+                    if len(decoded_txs) > 30:
+                        print(f"  {GRAY}... ({len(decoded_txs) - 30} more transactions){RESET}")
+                    print(f"\n  {GRAY}Tip: type tx1, tx2, ... to inspect full inputs, outputs & contracts.{RESET}")
+            else:
+                raw_obj = cur_blk.get("raw") if isinstance(cur_blk.get("raw"), dict) else cur_blk
+                lines = json.dumps(raw_obj, indent=2, default=str).splitlines()
+                for ln in lines[:48]:
+                    print(ln)
+                if len(lines) > 48:
+                    print(f"{GRAY}... ({len(lines) - 48} more lines truncated){RESET}")
+        else:
+            print(f"{BOLD}{BRIGHT_CYAN}BLOCK EXPLORER{RESET}")
+            if notice:
+                print(f"\n{BRIGHT_RED}{notice}{RESET}")
+
+        sb_hint = "  [ps/ns] Prev/Next SB" if (cur_blk and cur_blk.get("is_superblock")) else ""
+        print(
+            f"\n{GRAY}Commands: [p] Prev  [n] Next{sb_hint}  [g <query>] Jump (h/hash/TxID/CPID/YYYY-MM-DD)  "
+            f"[l] Latest  [s] SB  [c] CPID  [t] TXs  [j] JSON  [z] SB Analysis  [Enter] Back{RESET}"
+        )
+        try:
+            cmd = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+        notice = ""
+        if not cmd or cmd.lower() == "q":
+            return ""
+
+        low = cmd.lower()
+        if low == "p" and cur_blk:
+            _run_universal(cur_blk.get("prev_hash") or str(max(0, int(cur_blk.get("height") or 0) - 1)))
+        elif low == "n" and cur_blk:
+            _run_universal(cur_blk.get("next_hash") or str(int(cur_blk.get("height") or 0) + 1))
+        elif low in ("ps", "ns") and cur_blk:
+            th, err = block_explorer.find_adjacent_superblock(node_cfg, cur_blk.get("height", 0), direction=(-1 if low == "ps" else 1))
+            if th and not err:
+                _run_universal(str(th))
+            else:
+                notice = err or "Adjacent superblock not found."
+        elif low == "l":
+            _run_universal("latest")
+        elif low == "s":
+            _run_universal("superblock")
+        elif low == "c":
+            cp = str((cur_blk or {}).get("cpid") or "").strip()
+            if not block_explorer._HEX32_RE.match(cp):
+                cp = ""
+            prompt_cpid_inspector(node_cfg, initial_cpid=cp, is_testnet=is_testnet, summary=summary)
+        elif low == "t":
+            view_mode = "details" if view_mode == "txs" else "txs"
+        elif low.startswith("tx") and low[2:].isdigit():
+            if decoded_txs is None and cur_blk:
+                decoded_txs, _ = block_explorer.fetch_block_transactions(node_cfg, cur_blk, timeout=12.0)
+            ti = int(low[2:]) - 1
+            if decoded_txs and 0 <= ti < len(decoded_txs):
+                _show_decoded_tx_tui(node_cfg, decoded_txs[ti], is_testnet=is_testnet, summary=summary)
+            else:
+                notice = "Invalid transaction index."
+        elif low == "j":
+            view_mode = "details" if view_mode == "json" else "json"
+        elif low == "z":
+            prompt_superblock_analysis(node_cfg, summary=summary, is_testnet=is_testnet)
+        elif low == "g" or low.startswith("g "):
+            arg = cmd[2:].strip() if low.startswith("g ") else ""
+            if not arg:
+                try:
+                    arg = input("Height, Hash/TxID, 32-char CPID, YYYY-MM-DD date, 'latest', or 'superblock': ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    continue
+            if arg:
+                _run_universal(arg)
+        else:
+            kind, _v, perr = block_explorer.parse_block_query(cmd)
+            if not perr and kind:
+                _run_universal(cmd)
+            else:
+                notice = "Unknown command. Use p, n, ps, ns, g <query>, l, s, c, t, tx1, j, z, or Enter."
+
+
+def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
+    """Interactive cooked-mode Superblock Analysis & Scraper Convergence (1:1 GTK 4 parity)."""
+    from core import block_explorer
+
+    lb_idx = 1  # default 30 superblocks
+    tab = 1  # 1=Overview, 2=History, 3=Projects, 4=Raw JSON
+    hist_chart_mode = False
+    sb_metric_idx = 0
+    sb_metrics = (
+        ("active_beacons", "Active Beacons", "", "purple"),
+        ("interval_hours", "SB Interval (Hours)", "h", "amber"),
+        ("user_magnitude", "Your CPID Magnitude", "mag", "cyan"),
+        ("total_cpids", "Total CPIDs", "", "green"),
+    )
+    cpid = str((summary or {}).get("cpid") or "")
+    data = None
+    notice = ""
+    custom_diff_line = ""
+
+    def _reload():
+        nonlocal data, notice, custom_diff_line
+        custom_diff_line = ""
+        lb = block_explorer.SB_LOOKBACK_CHOICES[lb_idx]
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}SUPERBLOCK ANALYSIS & SCRAPER CONVERGENCE{RESET}\n")
+        print(f"{GRAY}Querying last {lb} superblocks, convergence report & project averages...{RESET}")
+        res, err = block_explorer.fetch_superblock_analysis(node_cfg, lookback=lb, cpid=cpid, timeout=14.0)
+        if err or not res:
+            notice = err or "Failed to load superblock analysis."
+            data = None
+        else:
+            data = res
+            notice = ""
+
+    def _fmt_d(val, is_float=False):
+        if val is None:
+            return f"{GRAY}-{RESET}"
+        if is_float:
+            if val > 0.005:
+                return f"{BRIGHT_GREEN}+{val:.2f}{RESET}"
+            if val < -0.005:
+                return f"{BRIGHT_RED}{val:.2f}{RESET}"
+            return f"{GRAY}0.00{RESET}"
+        iv = int(val)
+        if iv > 0:
+            return f"{BRIGHT_GREEN}+{iv:,}{RESET}"
+        if iv < 0:
+            return f"{BRIGHT_RED}{iv:,}{RESET}"
+        return f"{GRAY}0{RESET}"
+
+    _reload()
+    while True:
+        _clear_screen()
+        lb = block_explorer.SB_LOOKBACK_CHOICES[lb_idx]
+        tabs_bar = "  ".join(
+            f"{BOLD}{BRIGHT_CYAN}[{i}: {nm}]{RESET}" if i == tab else f"{GRAY}[{i}: {nm}]{RESET}"
+            for i, nm in ((1, "Overview"), (2, "History"), (3, "Projects"), (4, "Raw JSON"))
+        )
+        print(f"{BOLD}{BRIGHT_CYAN}SUPERBLOCK ANALYSIS{RESET}  {GRAY}(Window: {lb} SBs){RESET}")
+        print(f"{tabs_bar}\n")
+        if notice:
+            print(f"{BRIGHT_YELLOW}{notice}{RESET}\n")
+
+        if not data:
+            print(f"{BRIGHT_RED}No superblock data available.{RESET}")
+        elif tab == 1:
+            conv = data.get("convergence") or {}
+            latest = data.get("latest") or {}
+            diff = data.get("diff")
+            h_col = BRIGHT_RED if data.get("is_overdue") else BRIGHT_GREEN
+            avg_i = data.get("avg_interval_hours")
+            cad = (
+                f"{avg_i:.2f}h avg (min {data['min_interval_hours']:.1f}h / max {data['max_interval_hours']:.1f}h)"
+                if avg_i is not None else "N/A"
+            )
+            print(f"{BOLD}SUPERBLOCK HEALTH & CADENCE{RESET}")
+            print(f"  {GRAY}{'Current Superblock:':<24}{RESET} {BRIGHT_CYAN}#{int(data.get('current_height') or 0):,}{RESET}  ({data.get('current_timestamp', '-')})")
+            print(f"  {GRAY}{'Age & Health:':<24}{RESET} {h_col}{data.get('age_str', 'N/A')} — {data.get('health_status', '-')}{RESET}")
+            if data.get("pending_height"):
+                print(f"  {GRAY}{'Pending SB Height:':<24}{RESET} #{int(data['pending_height']):,}")
+            print(f"  {GRAY}{'Interval Cadence:':<24}{RESET} {cad}")
+            late_c = int(data.get("late_count") or 0)
+            l_col = BRIGHT_YELLOW if late_c > 0 else BRIGHT_GREEN
+            print(f"  {GRAY}{'Late SBs (>28h):':<24}{RESET} {l_col}{late_c}{RESET} of {max(0, int(data.get('count') or 0) - 1)} intervals")
+            print(f"  {GRAY}{'Active Beacons (Δ):':<24}{RESET} {int(latest.get('active_beacons') or 0):,}  ({_fmt_d(data.get('beacon_window_delta'))})")
+            print(f"  {GRAY}{'Network Mag / Projs:':<24}{RESET} {float(latest.get('total_magnitude') or 0.0):,.0f}  •  {int(latest.get('total_projects') or 0)} projects")
+            if latest.get("user_magnitude") is not None:
+                print(f"  {GRAY}{'Your CPID Mag (Δ):':<24}{RESET} {BRIGHT_CYAN}{latest['user_magnitude']:.2f}{RESET}  ({_fmt_d(data.get('user_mag_window_delta'), True)})")
+
+            if diff:
+                print(f"\n{BOLD}LATEST vs PREVIOUS (#{diff['latest_height']:,} vs #{diff['prev_height']:,}){RESET}")
+                iv_s = f"{diff['interval_hours']:.2f}h ({diff.get('interval_blocks') or 0:,} blks)" if diff.get("interval_hours") is not None else "-"
+                print(f"  {GRAY}{'Interval:':<24}{RESET} {iv_s}")
+                print(f"  {GRAY}{'Active Beacons:':<24}{RESET} {diff['beacons_prev']:,} -> {diff['beacons_now']:,}  ({_fmt_d(diff.get('beacons_delta'))})")
+                print(f"  {GRAY}{'Total CPIDs:':<24}{RESET} {diff['cpids_prev']:,} -> {diff['cpids_now']:,}  ({_fmt_d(diff.get('cpids_delta'))})")
+                print(f"  {GRAY}{'Total Magnitude:':<24}{RESET} {diff['total_mag_prev']:,.1f} -> {diff['total_mag_now']:,.1f}  ({_fmt_d(diff.get('total_mag_delta'), True)})")
+                if diff.get("user_mag_now") is not None and diff.get("user_mag_prev") is not None:
+                    print(f"  {GRAY}{'Your CPID Magnitude:':<24}{RESET} {diff['user_mag_prev']:.2f} -> {diff['user_mag_now']:.2f}  ({_fmt_d(diff.get('user_mag_delta'), True)})")
+
+            c_col = BRIGHT_GREEN if conv.get("converged") is True else (BRIGHT_RED if conv.get("converged") is False else GRAY)
+            print(f"\n{BOLD}SCRAPER CONVERGENCE (convergencereport){RESET}")
+            print(f"  {GRAY}{'Status:':<24}{RESET} {c_col}{conv.get('status_text', 'Unavailable')}{RESET}")
+            if conv.get("convergence_datetime"):
+                print(f"  {GRAY}{'Convergence Time:':<24}{RESET} {conv['convergence_datetime']}")
+            if conv.get("quorum_hash"):
+                print(f"  {GRAY}{'Convergence Hash:':<24}{RESET} {conv['quorum_hash']}")
+            conv_p = conv.get("converged_projects") or []
+            excl_p = conv.get("excluded_projects") or []
+            grey_p = conv.get("greylisted_projects") or []
+            if conv_p:
+                print(f"  {GRAY}{f'Converged ({len(conv_p)}):':<24}{RESET} {', '.join(conv_p[:8])}" + (f" (+{len(conv_p) - 8} more)" if len(conv_p) > 8 else ""))
+            if excl_p:
+                print(f"  {GRAY}{f'Excluded ({len(excl_p)}):':<24}{RESET} {BRIGHT_RED}{', '.join(excl_p)}{RESET}")
+            if grey_p:
+                g_s = ", ".join(g["project_name"] for g in grey_p)
+                print(f"  {GRAY}{f'Greylisted ({len(grey_p)}):':<24}{RESET} {BRIGHT_YELLOW}{g_s}{RESET}")
+            for sc in (conv.get("scrapers") or [])[:10]:
+                sl = sc["status"].lower()
+                sc_c = BRIGHT_GREEN if ("includ" in sl or "converg" in sl or "ok" in sl) else (BRIGHT_RED if "exclud" in sl else BRIGHT_YELLOW)
+                seen_s = sc.get("last_seen") or ""
+                hash_s = sc.get("hash") or ""
+                print(f"    {sc['id']:<35} {sc_c}{sc['status']:<10}{RESET} {GRAY}{seen_s:<23}{RESET} {BRIGHT_CYAN}{hash_s}{RESET}")
+
+        elif tab == 2:
+            rows = data.get("history") or []
+            if hist_chart_mode:
+                from cli.terminal_box import get_terminal_size
+                from cli.terminal_charts import render_area_chart, supports_braille, supports_truecolor
+
+                mkey, mlbl, munit, mgrad = sb_metrics[sb_metric_idx]
+                chron = list(reversed(rows))
+                vals, lbls = [], []
+                for r in chron:
+                    if r.get(mkey) is None:
+                        continue
+                    vals.append(float(r[mkey]))
+                    lbls.append((r.get("date") or f"#{r['height']}")[5:10] if len(r.get("date") or "") >= 10 else f"#{r['height']}")
+                tr = block_explorer.compute_linear_trend(vals, step_unit="SB", unit_label=munit)
+                t_col = BRIGHT_GREEN if tr["direction"] == "rising" else (BRIGHT_RED if tr["direction"] == "falling" else GRAY)
+                print(f"  {BOLD}{BRIGHT_CYAN}{mlbl}{RESET}  |  {t_col}{tr['summary']}{RESET}\n")
+                tw, th = get_terminal_size()
+                ch_lines = render_area_chart(
+                    vals,
+                    lbls,
+                    width=max(64, tw - 4),
+                    height=max(8, min(14, th - 12)),
+                    gradient=mgrad,
+                    use_braille=supports_braille(),
+                    truecolor=supports_truecolor(),
+                    unit_suffix=munit,
+                )
+                for ln in ch_lines:
+                    print("  " + ln)
+            else:
+                if custom_diff_line:
+                    print(f"{BRIGHT_CYAN}{custom_diff_line}{RESET}\n")
+                print(f"{GRAY}{'ROW':>3}  {'HEIGHT':>10}  {'DATE (UTC)':<19}  {'INTVL':>6}  {'BEACONS':>12}  {'PROJ':>4}  {'YOUR MAG':>12}{RESET}")
+                for idx, r in enumerate(rows[:25], 1):
+                    iv = f"{r['interval_hours']:.1f}h" if r.get("interval_hours") is not None else "-"
+                    iv_c = BRIGHT_YELLOW if r.get("is_late") else (BRIGHT_GREEN if r.get("interval_hours") is not None else GRAY)
+                    b_s = f"{r['active_beacons']:,}"
+                    if r.get("delta_beacons") is not None:
+                        b_s += f"({r['delta_beacons']:+d})"
+                    um = r.get("user_magnitude")
+                    u_s = f"{um:.2f}" if um is not None else "-"
+                    print(
+                        f"{GRAY}{idx:>3}{RESET}  {BRIGHT_CYAN}{r['height']:>10,}{RESET}  "
+                        f"{(r.get('date') or '-')[:19]:<19}  {iv_c}{iv:>6}{RESET}  "
+                        f"{b_s:>12}  {int(r.get('total_projects') or 0):>4}  {u_s:>12}"
+                    )
+                if len(rows) > 25:
+                    print(f"{GRAY}... ({len(rows) - 25} older superblocks in window){RESET}")
+
+        elif tab == 3:
+            projs = data.get("projects") or []
+            print(f"{GRAY}{'PROJECT':<24} {'STATUS':<15} {'AVG RAC':>11} {'TOTAL RAC':>13} {'YOUR MAG':>9} {'SHARE':>6}{RESET}")
+            for p in projs[:28]:
+                um = float(p.get("user_mag") or 0.0)
+                ar = float(p.get("avg_rac") or 0.0)
+                tr = float(p.get("total_rac") or 0.0)
+                sh = float(p.get("user_share_pct") or 0.0)
+                p_c = BRIGHT_CYAN if um > 0 else RESET
+                print(
+                    f"{p_c}{p['name'][:24]:<24}{RESET} {(p.get('status') or 'Active')[:15]:<15} "
+                    f"{(f'{ar:,.0f}' if ar > 0 else '-'):>11} {(f'{tr:,.0f}' if tr > 0 else '-'):>13} "
+                    f"{(f'{um:.2f}' if um > 0 else '-'):>9} {(f'{sh:.1f}%' if sh > 0 else '-'):>6}"
+                )
+
+        else:
+            lines = json.dumps(data.get("raw") or {}, indent=2, default=str).splitlines()
+            for ln in lines[:45]:
+                print(ln)
+            if len(lines) > 45:
+                print(f"{GRAY}... ({len(lines) - 45} more lines truncated){RESET}")
+
+        vh = "  [v] Table/Chart" + ("  [m] Metric" if hist_chart_mode else "") if tab == 2 else ""
+        print(
+            f"\n{GRAY}Commands: [1-4] Tabs{vh}  [w] Window ({lb} SBs)  [c <r1> <r2>] Diff 2 SBs  "
+            f"[i <row|height>] Inspect SB  [p] CPID  [r] Refresh  [Enter] Back{RESET}"
+        )
+        try:
+            cmd = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+        notice = ""
+        if not cmd or cmd.lower() == "q":
+            return ""
+        low = cmd.lower()
+        if low in ("1", "2", "3", "4"):
+            tab = int(low)
+        elif low == "v":
+            tab = 2
+            hist_chart_mode = not hist_chart_mode
+        elif low == "m":
+            tab = 2
+            hist_chart_mode = True
+            sb_metric_idx = (sb_metric_idx + 1) % len(sb_metrics)
+        elif low == "w":
+            lb_idx = (lb_idx + 1) % len(block_explorer.SB_LOOKBACK_CHOICES)
+            _reload()
+        elif low == "r":
+            _reload()
+        elif low == "p":
+            prompt_cpid_inspector(node_cfg, initial_cpid=(cpid if block_explorer._HEX32_RE.match(cpid) else ""), is_testnet=is_testnet, summary=summary)
+        elif low.startswith("c ") and data:
+            parts = cmd.split()
+            rows = data.get("history") or []
+            if len(parts) >= 3 and parts[1].isdigit() and parts[2].isdigit():
+                ia, ib = int(parts[1]) - 1, int(parts[2]) - 1
+                if 0 <= ia < len(rows) and 0 <= ib < len(rows) and ia != ib:
+                    d = block_explorer.compare_superblock_rows(rows[ia], rows[ib])
+                    bits = [f"Diff #{d['prev_height']:,} -> #{d['latest_height']:,}:"]
+                    if d.get("interval_hours") is not None:
+                        bits.append(f"Δt {d['interval_hours']:.1f}h ({d['interval_blocks']:,} blks)")
+                    if d.get("beacons_delta") is not None:
+                        bits.append(f"Beacons {d['beacons_delta']:+d}")
+                    if d.get("cpids_delta") is not None:
+                        bits.append(f"CPIDs {d['cpids_delta']:+d}")
+                    if d.get("projects_delta") is not None:
+                        bits.append(f"Projs {d['projects_delta']:+d}")
+                    if d.get("user_mag_delta") is not None:
+                        bits.append(f"Your Mag {d['user_mag_delta']:+.2f}")
+                    custom_diff_line = "  •  ".join(bits)
+                    tab = 2
+                else:
+                    notice = "Provide two distinct row numbers from the History table (e.g. c 1 8)."
+            else:
+                notice = "Usage: c <rowA> <rowB> (e.g. c 1 8)"
+        elif low == "i" or low.startswith("i "):
+            arg = cmd[2:].strip() if low.startswith("i ") else ""
+            target_h = None
+            rows = (data or {}).get("history") or []
+            if not arg:
+                target_h = (data or {}).get("current_height")
+            elif arg.isdigit():
+                num = int(arg)
+                if 1 <= num <= len(rows):
+                    target_h = rows[num - 1]["height"]
+                else:
+                    target_h = num
+            else:
+                target_h = arg
+            if target_h:
+                prompt_block_explorer(node_cfg, initial_query=str(target_h), is_testnet=is_testnet, summary=summary)
+            else:
+                notice = "No superblock height to inspect."
+        else:
+            notice = "Use 1-4, w (window), c <r1> <r2> (diff), i [row|height], p (CPID), r (refresh), or Enter."
 
