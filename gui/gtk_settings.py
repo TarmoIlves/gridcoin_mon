@@ -7,7 +7,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gtk
 
 from core import config_manager, ssh_remote
-from core.themes import PRESET_THEMES
+from core.themes import PRESET_THEMES, hex_to_rgb
 from gui.gtk_theme import (
     DEFAULT_LOG_FONT_SIZE,
     DEFAULT_UI_FONT_SCALE,
@@ -18,6 +18,185 @@ from gui.gtk_theme import (
     scale_dialog_size,
     style_dialog_window,
 )
+
+
+def _rgb_f(hex_color, fallback=(0, 27, 51)):
+    r, g, b = hex_to_rgb(hex_color, fallback=fallback)
+    return r / 255.0, g / 255.0, b / 255.0
+
+
+def _lift(rgb, amt):
+    return tuple(min(1.0, c + amt) for c in rgb)
+
+
+def _draw_theme_swatch(cr, w, h, bg_hex, acc_hex, active=False):
+    """Draw a compact Cairo color chip (bg + elevated card + accent bar)."""
+    bg = _rgb_f(bg_hex, (0, 27, 51))
+    acc = _rgb_f(acc_hex, (0, 215, 255))
+    card = _lift(bg, 0.07)
+
+    cr.set_source_rgb(*bg)
+    cr.rectangle(0, 0, w, h)
+    cr.fill()
+
+    cr.set_source_rgb(*card)
+    cr.rectangle(4, 5, w - 8, h - 10)
+    cr.fill()
+
+    # Accent header strip & dot
+    cr.set_source_rgb(*acc)
+    cr.rectangle(4, 5, w - 8, 4)
+    cr.fill()
+    cr.arc(11, h - 10, 3.0, 0, 6.2831853)
+    cr.fill()
+    cr.set_source_rgba(0.90, 0.94, 0.98, 0.70)
+    cr.rectangle(18, h - 12, max(6, w - 26), 3.5)
+    cr.fill()
+
+    # Outer border
+    cr.set_source_rgba(*(acc if active else (1.0, 1.0, 1.0)), 0.95 if active else 0.18)
+    cr.set_line_width(2.0 if active else 1.0)
+    cr.rectangle(0.5, 0.5, w - 1, h - 1)
+    cr.stroke()
+
+
+def _draw_theme_dashboard_preview(cr, w, h, preset_name, bg_hex, acc_hex):
+    """Render a miniature live Gridcoin Monitor preview using the selected colors."""
+    bg = _rgb_f(bg_hex, (0, 27, 51))
+    acc = _rgb_f(acc_hex, (0, 215, 255))
+    hdr = _lift(bg, 0.05)
+    card = _lift(bg, 0.08)
+    alt = _lift(bg, 0.12)
+
+    # Window background
+    cr.set_source_rgb(*bg)
+    cr.rectangle(0, 0, w, h)
+    cr.fill()
+
+    # Top HeaderBar
+    hh = 28.0
+    cr.set_source_rgb(*hdr)
+    cr.rectangle(0, 0, w, hh)
+    cr.fill()
+    cr.set_source_rgba(*acc, 0.55)
+    cr.set_line_width(1.0)
+    cr.move_to(0, hh)
+    cr.line_to(w, hh)
+    cr.stroke()
+
+    cr.select_font_face("Sans", 0, 1)
+    cr.set_font_size(11)
+    cr.set_source_rgb(*acc)
+    cr.move_to(12, 18)
+    cr.show_text("⬢ Gridcoin Monitor")
+
+    cr.select_font_face("Monospace", 0, 0)
+    cr.set_font_size(9.5)
+    cr.set_source_rgba(0.86, 0.92, 0.96, 0.88)
+    cr.move_to(162, 18)
+    cr.show_text(f"Mainnet-Server  •  {preset_name}")
+
+    # Active accent button on right of header
+    btn_w = 78.0
+    cr.set_source_rgba(*acc, 0.24)
+    cr.rectangle(w - btn_w - 10, 5, btn_w, 18)
+    cr.fill()
+    cr.set_source_rgba(*acc, 0.90)
+    cr.rectangle(w - btn_w - 10, 5, btn_w, 18)
+    cr.stroke()
+    cr.set_source_rgba(0.95, 0.98, 1.0, 0.96)
+    cr.move_to(w - btn_w - 2, 17)
+    cr.show_text("📈 Charts")
+
+    # Wallet / Staking KPI card
+    pad = 10.0
+    y1 = hh + 8.0
+    c1_h = 44.0
+    cr.set_source_rgb(*card)
+    cr.rectangle(pad, y1, w - 2 * pad, c1_h)
+    cr.fill()
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.10)
+    cr.rectangle(pad, y1, w - 2 * pad, c1_h)
+    cr.stroke()
+
+    cr.select_font_face("Monospace", 0, 1)
+    cr.set_font_size(12)
+    cr.set_source_rgb(*acc)
+    cr.move_to(pad + 10, y1 + 18)
+    cr.show_text("48,250.75 GRC")
+    cr.set_source_rgba(0.25, 0.92, 0.52, 0.95)
+    cr.set_font_size(10)
+    cr.move_to(pad + 148, y1 + 18)
+    cr.show_text("● Staking Active  •  Mag 142.50  •  10 peers")
+
+    cr.set_source_rgba(0.75, 0.82, 0.88, 0.80)
+    cr.set_font_size(9.5)
+    cr.move_to(pad + 10, y1 + 35)
+    cr.show_text(f"Background {bg_hex.upper()}   •   Accent {acc_hex.upper()}")
+
+    # Recent Blocks table preview card
+    y2 = y1 + c1_h + 8.0
+    c2_h = max(62.0, h - y2 - pad)
+    cr.set_source_rgb(*card)
+    cr.rectangle(pad, y2, w - 2 * pad, c2_h)
+    cr.fill()
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.10)
+    cr.rectangle(pad, y2, w - 2 * pad, c2_h)
+    cr.stroke()
+
+    # Active tab bar strip
+    tab_x = pad + 10
+    for idx, tname in enumerate(("Recent Blocks", "Transactions", "Peers", "Research", "Fleet")):
+        tw = len(tname) * 6.5 + 14
+        if idx == 0:
+            cr.set_source_rgba(*acc, 0.22)
+            cr.rectangle(tab_x, y2 + 4, tw, 17)
+            cr.fill()
+            cr.set_source_rgb(*acc)
+            cr.rectangle(tab_x, y2 + 19, tw, 2)
+            cr.fill()
+            cr.set_source_rgb(*acc)
+        else:
+            cr.set_source_rgba(0.74, 0.82, 0.88, 0.72)
+        cr.set_font_size(9.5)
+        cr.move_to(tab_x + 6, y2 + 16)
+        cr.show_text(tname)
+        tab_x += tw + 6
+
+    # Sample zebra table rows
+    sample_rows = [
+        ("#3,642,500", "2m ago", "PoS+POR", "+34.25 GRC", True),
+        ("#3,642,499", "4m ago", "Superblock", "+10.00 GRC", False),
+        ("#3,642,498", "6m ago", "PoS", "+10.00 GRC", True),
+    ]
+    ry = y2 + 28.0
+    for idx, (bh, age, kind, amt, is_alt) in enumerate(sample_rows):
+        if ry + 16 > y2 + c2_h - 4:
+            break
+        if idx % 2 == 1:
+            cr.set_source_rgb(*alt)
+            cr.rectangle(pad + 6, ry - 11, w - 2 * pad - 12, 16)
+            cr.fill()
+        cr.set_font_size(9.5)
+        cr.set_source_rgb(*acc)
+        cr.move_to(pad + 12, ry)
+        cr.show_text(bh)
+        cr.set_source_rgba(0.74, 0.82, 0.88, 0.78)
+        cr.move_to(pad + 106, ry)
+        cr.show_text(age)
+        cr.set_source_rgb(*(acc if kind == "Superblock" else (0.25, 0.92, 0.52) if kind == "PoS+POR" else (0.74, 0.82, 0.88)))
+        cr.move_to(pad + 174, ry)
+        cr.show_text(kind)
+        cr.set_source_rgba(0.25, 0.92, 0.52, 0.95)
+        cr.move_to(pad + 266, ry)
+        cr.show_text(amt)
+        ry += 18.0
+
+    # Subtle outer frame
+    cr.set_source_rgba(*acc, 0.45)
+    cr.set_line_width(1.2)
+    cr.rectangle(0.5, 0.5, w - 1, h - 1)
+    cr.stroke()
 
 
 class SettingsDialog(Gtk.Window):
@@ -127,23 +306,120 @@ class SettingsDialog(Gtk.Window):
         disp_grid.attach(self.chk_min_tray, 0, 10, 2, 1)
         nb.append_page(disp_grid, Gtk.Label(label="Display & Log"))
 
-        # ---- Tab 3: Theme ----
-        th_grid = Gtk.Grid(column_spacing=16, row_spacing=10)
+        # ---- Tab 3: Theme (with Preset Swatches + Live Dashboard Preview) ----
+        th_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         for m in ("top", "bottom", "start", "end"):
-            getattr(th_grid, f"set_margin_{m}")(14)
+            getattr(th_page, f"set_margin_{m}")(14)
 
         preset_names = list(PRESET_THEMES.keys()) + ["Custom"]
         th_cfg = self._cfg.get("theme", {})
         cur_preset = th_cfg.get("preset", "Xed Cobalt")
+        self._preset_names = preset_names
+
+        lbl_sw = Gtk.Label(label="COLOR THEME PRESETS (CLICK TO PREVIEW)", xalign=0)
+        lbl_sw.add_css_class("section-title")
+        th_page.append(lbl_sw)
+
+        # Clickable preset swatch cards row
+        sw_flow = Gtk.FlowBox(
+            selection_mode=Gtk.SelectionMode.NONE,
+            homogeneous=True,
+            column_spacing=8,
+            row_spacing=8,
+            max_children_per_line=3,
+        )
+        self._preset_buttons = {}
+        self._preset_swatches = {}
+
         self.dd_preset = Gtk.DropDown.new_from_strings(preset_names)
         if cur_preset in preset_names:
             self.dd_preset.set_selected(preset_names.index(cur_preset))
 
         self.e_bg = Gtk.Entry(text=th_cfg.get("bg_hex", "#001b33"))
         self.e_acc = Gtk.Entry(text=th_cfg.get("accent_hex", "#00d7ff"))
-        self._preset_names = preset_names
+        self._preview_area = Gtk.DrawingArea(hexpand=True, vexpand=True)
+        self._preview_area.set_content_height(195)
+
+        def _draw_live_preview(_area, cr, w_p, h_p):
+            sel_nm = self._preset_names[self.dd_preset.get_selected()]
+            _draw_theme_dashboard_preview(
+                cr,
+                w_p,
+                h_p,
+                sel_nm,
+                self.e_bg.get_text().strip() or "#001b33",
+                self.e_acc.get_text().strip() or "#00d7ff",
+            )
+
+        self._preview_area.set_draw_func(_draw_live_preview)
+
+        self._syncing_theme = False
+
+        def _refresh_theme_previews(*_):
+            sel_nm = self._preset_names[self.dd_preset.get_selected()]
+            for pname, btn in self._preset_buttons.items():
+                if pname == sel_nm:
+                    btn.add_css_class("suggested-action")
+                else:
+                    btn.remove_css_class("suggested-action")
+                self._preset_swatches[pname].queue_draw()
+            self._preview_area.queue_draw()
+
+        def _select_preset_name(pname):
+            if pname in self._preset_names:
+                self.dd_preset.set_selected(self._preset_names.index(pname))
+
+        for pname in preset_names:
+            btn = Gtk.Button()
+            btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            sw = Gtk.DrawingArea()
+            sw.set_content_width(44)
+            sw.set_content_height(26)
+            sw.set_valign(Gtk.Align.CENTER)
+
+            def _mk_draw(p_nm):
+                def _draw_fn(_a, cr, ww, hh):
+                    sel_now = self._preset_names[self.dd_preset.get_selected()]
+                    if p_nm in PRESET_THEMES:
+                        bgh, ach = PRESET_THEMES[p_nm]["bg_hex"], PRESET_THEMES[p_nm]["accent_hex"]
+                    else:
+                        bgh = self.e_bg.get_text().strip() or "#001b33"
+                        ach = self.e_acc.get_text().strip() or "#00d7ff"
+                    _draw_theme_swatch(cr, ww, hh, bgh, ach, active=(sel_now == p_nm))
+                return _draw_fn
+
+            sw.set_draw_func(_mk_draw(pname))
+            lbl_p = Gtk.Label(label=pname, xalign=0, hexpand=True)
+            lbl_p.set_valign(Gtk.Align.CENTER)
+            btn_box.append(sw)
+            btn_box.append(lbl_p)
+            btn.set_child(btn_box)
+            btn.connect("clicked", lambda _b, pn=pname: _select_preset_name(pn))
+            self._preset_buttons[pname] = btn
+            self._preset_swatches[pname] = sw
+            sw_flow.append(btn)
+
+        th_page.append(sw_flow)
+
+        # Custom hex controls
+        th_grid = Gtk.Grid(column_spacing=14, row_spacing=8)
+        th_grid.attach(Gtk.Label(label="Preset:", xalign=0), 0, 0, 1, 1)
+        th_grid.attach(self.dd_preset, 1, 0, 1, 1)
+        th_grid.attach(Gtk.Label(label="Background Hex:", xalign=0), 2, 0, 1, 1)
+        th_grid.attach(self.e_bg, 3, 0, 1, 1)
+        th_grid.attach(Gtk.Label(label="Accent Hex:", xalign=0), 4, 0, 1, 1)
+        th_grid.attach(self.e_acc, 5, 0, 1, 1)
+        th_page.append(th_grid)
+
+        lbl_pv = Gtk.Label(label="LIVE PREVIEW", xalign=0)
+        lbl_pv.add_css_class("section-title")
+        th_page.append(lbl_pv)
+        th_page.append(self._preview_area)
 
         def _sync_custom(*_):
+            if self._syncing_theme:
+                return
+            self._syncing_theme = True
             sel = self._preset_names[self.dd_preset.get_selected()]
             is_cust = sel == "Custom"
             self.e_bg.set_sensitive(is_cust)
@@ -151,17 +427,15 @@ class SettingsDialog(Gtk.Window):
             if sel in PRESET_THEMES:
                 self.e_bg.set_text(PRESET_THEMES[sel]["bg_hex"])
                 self.e_acc.set_text(PRESET_THEMES[sel]["accent_hex"])
+            self._syncing_theme = False
+            _refresh_theme_previews()
 
         self.dd_preset.connect("notify::selected", _sync_custom)
+        self.e_bg.connect("changed", lambda *_: _refresh_theme_previews())
+        self.e_acc.connect("changed", lambda *_: _refresh_theme_previews())
         _sync_custom()
 
-        th_grid.attach(Gtk.Label(label="Theme Preset:", xalign=0), 0, 0, 1, 1)
-        th_grid.attach(self.dd_preset, 1, 0, 1, 1)
-        th_grid.attach(Gtk.Label(label="Background Hex:", xalign=0), 0, 1, 1, 1)
-        th_grid.attach(self.e_bg, 1, 1, 1, 1)
-        th_grid.attach(Gtk.Label(label="Accent Hex:", xalign=0), 0, 2, 1, 1)
-        th_grid.attach(self.e_acc, 1, 2, 1, 1)
-        nb.append_page(th_grid, Gtk.Label(label="Theme"))
+        nb.append_page(th_page, Gtk.Label(label="Theme"))
 
         # ---- Tab 4: Wallet Safety Alerts & Notifications ----
         al_grid = Gtk.Grid(column_spacing=16, row_spacing=8)

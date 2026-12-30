@@ -201,17 +201,75 @@ def prompt_settings(cfg):
             except (ValueError, EOFError, KeyboardInterrupt):
                 pass
         elif low == "t":
-            names = list(PRESET_THEMES.keys())
-            cur = cfg.get("theme", {}).get("preset", "Xed Cobalt")
-            nxt = names[(names.index(cur) + 1) % len(names)] if cur in names else names[0]
-            cfg["theme"] = {"preset": nxt, **PRESET_THEMES[nxt]}
-            changed = True
+            if _prompt_theme_picker(cfg):
+                changed = True
         elif low == "w":
             if _prompt_alert_settings(cfg):
                 changed = True
 
     if changed:
         config_manager.save_config(cfg)
+    return changed
+
+
+def _prompt_theme_picker(cfg):
+    """Interactive TUI Theme Preset Preview & Picker (1:1 parity with GTK 4 Theme tab)."""
+    from core.themes import hex_to_rgb
+    from cli.terminal_charts import supports_truecolor
+
+    names = list(PRESET_THEMES.keys())
+    tc = supports_truecolor()
+    changed = False
+
+    def _preview_strip(bg_hex, acc_hex, label):
+        if tc:
+            br, bg_c, bb = hex_to_rgb(bg_hex, (0, 27, 51))
+            ar, ag, ab = hex_to_rgb(acc_hex, (0, 215, 255))
+            bg_esc = f"\033[48;2;{br};{bg_c};{bb}m"
+            ac_esc = f"\033[38;2;{ar};{ag};{ab}m"
+            fg_esc = "\033[38;2;230;240;248m"
+            return (
+                f"{bg_esc}{ac_esc} ⬢ Gridcoin Monitor {fg_esc}│ "
+                f"{ac_esc}48,250 GRC {fg_esc}│ Mag 142.5 │ {label:<12} {RESET}"
+            )
+        return f"[{bg_hex} / {acc_hex}]  ⬢ Gridcoin Monitor │ 48,250 GRC │ {label}"
+
+    while True:
+        _clear_screen()
+        th = cfg.get("theme") or {}
+        cur = th.get("preset", "Xed Cobalt")
+        print(f"{BOLD}{BRIGHT_CYAN}COLOR THEME PRESETS — LIVE PREVIEW{RESET}\n")
+        for idx, pname in enumerate(names, 1):
+            spec = PRESET_THEMES[pname]
+            mark = f"{BRIGHT_GREEN}▸{RESET}" if pname == cur else " "
+            strip = _preview_strip(spec["bg_hex"], spec["accent_hex"], pname)
+            print(f"  {mark} [{idx}] {strip}  {GRAY}{spec['bg_hex']} / {spec['accent_hex']}{RESET}")
+        c_mark = f"{BRIGHT_GREEN}▸{RESET}" if cur == "Custom" else " "
+        c_bg = th.get("bg_hex", "#001b33")
+        c_ac = th.get("accent_hex", "#00d7ff")
+        print(f"  {c_mark} [c] {_preview_strip(c_bg, c_ac, 'Custom')}  {GRAY}{c_bg} / {c_ac}{RESET}")
+
+        try:
+            cmd = input(f"\n{GRAY}Pick [1-{len(names)}], [c] Custom hex, or [Enter] Back: {RESET}").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not cmd:
+            break
+        if cmd.isdigit():
+            i = int(cmd) - 1
+            if 0 <= i < len(names):
+                chosen = names[i]
+                cfg["theme"] = {"preset": chosen, **PRESET_THEMES[chosen]}
+                changed = True
+                break
+        elif cmd == "c":
+            try:
+                nbg = input(f"  Background hex [{c_bg}]: ").strip() or c_bg
+                nac = input(f"  Accent hex [{c_ac}]: ").strip() or c_ac
+            except (EOFError, KeyboardInterrupt):
+                continue
+            cfg["theme"] = {"preset": "Custom", "bg_hex": nbg, "accent_hex": nac}
+            changed = True
     return changed
 
 
