@@ -2649,8 +2649,6 @@ def prompt_project_inspector(node_cfg, project_row=None, project_name=None, magn
             print(f"  {GRAY}{'GDPR Controls:':<24}{RESET} {gdpr_s}  |  {GRAY}Updated:{RESET} {proj.get('whitelisted_time') or '-'}")
             if proj.get("display_url"):
                 print(f"  {GRAY}{'Website:':<24}{RESET} {BRIGHT_CYAN}{proj['display_url']}{RESET}")
-            if proj.get("stats_url"):
-                print(f"  {GRAY}{'BOINC Stats:':<24}{RESET} {GRAY}{proj['stats_url']}{RESET}")
 
             cpids = int(proj.get("cpid_count") or 0)
             avg_r = float(proj.get("avg_rac") or 0.0)

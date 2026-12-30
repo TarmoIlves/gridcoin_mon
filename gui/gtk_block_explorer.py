@@ -1601,22 +1601,14 @@ class ProjectInspectorDialog(Gtk.Window):
             g1.attach(_make_lbl(v, css=(css, "mono") if css != "mono" else "mono", selectable=True, hexpand=True), 1, idx, 1, 1)
         c1.append(g1)
 
-        url_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         d_url = str(p.get("display_url") or "").strip()
-        s_url = str(p.get("stats_url") or "").strip()
         if d_url:
+            url_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             btn_web = Gtk.Button(label="🌐 Project Website")
             btn_web.add_css_class("mini-btn")
             btn_web.set_tooltip_text(d_url)
             btn_web.connect("clicked", lambda *_, u=d_url: open_url(u))
             url_bar.append(btn_web)
-        if s_url:
-            btn_st = Gtk.Button(label="📊 BOINC Stats")
-            btn_st.add_css_class("mini-btn")
-            btn_st.set_tooltip_text(s_url)
-            btn_st.connect("clicked", lambda *_, u=s_url: open_url(u))
-            url_bar.append(btn_st)
-        if d_url or s_url:
             c1.append(url_bar)
         self.ov_box.append(c1)
 
