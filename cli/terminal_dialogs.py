@@ -1637,3 +1637,379 @@ def show_statistics_charts(node_cfg, summary=None):
             tab5_mode = "traffic" if tab5_mode == "projects" else "projects"
         elif cmd == "r":
             bundle, err = _fetch(tf)
+
+
+def prompt_conf_editor(node_cfg, is_testnet=False):
+    """Interactive TUI gridcoinresearch.conf editor & concurrent addnode health checker."""
+    from core import gridcoin_conf
+
+    net = "testnet" if is_testnet else str((node_cfg or {}).get("network") or "mainnet")
+    _clear_screen()
+    print(f"{BOLD}{BRIGHT_CYAN}GRIDCOINRESEARCH.CONF EDITOR & ADDNODE CHECKER{RESET}")
+    print(f"{GRAY}Loading gridcoinresearch.conf...{RESET}", flush=True)
+
+    data, err = gridcoin_conf.load_gridcoin_conf(node_cfg)
+    if err or not data:
+        print(f"\n{BRIGHT_RED}Failed to load gridcoinresearch.conf: {err or 'Unknown error'}{RESET}")
+        try:
+            input("Press Enter to return...")
+        except (EOFError, KeyboardInterrupt):
+            pass
+        return ""
+
+    conf_path = data["path"]
+    orig_text = data["raw_text"]
+    is_demo = bool(data.get("is_demo"))
+    is_remote = bool(data.get("is_remote"))
+    parsed = data["parsed"]
+    target_sec = parsed.get("target_section", "")
+    values = dict(parsed.get("values") or {})
+    addnodes = list(parsed.get("addnodes") or [])
+    sidestakes = list(parsed.get("sidestakes") or [])
+    probe_map = {}
+    dirty = False
+    cat_idx = 0  # 0..4 curated categories, 5 = Raw INI preview
+    notice = ""
+
+    cats = list(gridcoin_conf.CONF_CATEGORIES)
+
+    def _edit_option(opt):
+        nonlocal dirty, notice
+        ck = opt["key"]
+        cur = values.get(ck, "")
+        print(f"\n{BOLD}{BRIGHT_CYAN}{opt['label']}{RESET} {GRAY}({ck}){RESET}")
+        print(f"  {opt['desc']}")
+        if opt.get("default"):
+            print(f"  {GRAY}Default: {opt['default']}{RESET}")
+        cur_disp = "(secret set)" if (opt["kind"] == "secret" and cur) else (cur or "(unset)")
+        print(f"  Current: {BRIGHT_YELLOW}{cur_disp}{RESET}")
+        if opt["kind"] == "bool":
+            prompt_s = "New value [1=Enabled, 0=Disabled, -=Unset, Enter=keep]: "
+        elif opt["kind"] == "choice":
+            ch_s = ", ".join(c for c in opt.get("choices", ()) if c)
+            prompt_s = f"New value [{ch_s}, -=Unset, Enter=keep]: "
+        else:
+            ph = f" ({opt['placeholder']})" if opt.get("placeholder") else ""
+            prompt_s = f"New value{ph} [-=Unset, Enter=keep]: "
+        try:
+            if opt["kind"] == "secret":
+                raw = getpass.getpass(prompt_s).strip()
+            else:
+                raw = input(prompt_s).strip()
+        except (EOFError, KeyboardInterrupt):
+            return
+        if not raw:
+            return
+        new_v = "" if raw == "-" else raw
+        if opt["kind"] == "bool" and new_v:
+            norm = gridcoin_conf.normalize_bool_str(new_v)
+            if not norm:
+                notice = f"Invalid boolean for {ck} (use 1 or 0)"
+                return
+            new_v = norm
+        elif opt["kind"] == "int" and new_v:
+            try:
+                int(new_v)
+            except ValueError:
+                notice = f"{ck} must be an integer"
+                return
+        elif opt["kind"] == "float" and new_v:
+            try:
+                float(new_v)
+            except ValueError:
+                notice = f"{ck} must be a number"
+                return
+        elif opt["kind"] == "choice" and new_v and new_v not in opt.get("choices", ()):
+            notice = f"Invalid choice for {ck}"
+            return
+        values[ck] = new_v
+        dirty = True
+        notice = f"Updated {ck} (press [s] to save)"
+
+    def _run_addnode_menu():
+        nonlocal addnodes, dirty, notice
+        p2p_port = gridcoin_conf.default_p2p_port(net)
+        while True:
+            _clear_screen()
+            print(f"{BOLD}{BRIGHT_CYAN}ADDNODES & LIVE HEALTH CHECKER{RESET}  {GRAY}(default P2P port {p2p_port}){RESET}\n")
+            if not addnodes:
+                print(f"  {GRAY}No addnode= entries configured in this section.{RESET}")
+            else:
+                tested = online_c = conn_c = dead_c = 0
+                for idx, entry in enumerate(addnodes, 1):
+                    pr = probe_map.get(entry)
+                    if pr is None:
+                        st_s = f"{GRAY}○ Not tested{RESET}"
+                    else:
+                        tested += 1
+                        ip_s = f" {GRAY}({pr['resolved_ip']}){RESET}" if pr.get("resolved_ip") else ""
+                        if pr["status"] == "connected":
+                            online_c += 1
+                            conn_c += 1
+                            rtt = f" {pr['rtt_ms']:.0f}ms" if pr.get("rtt_ms") is not None else ""
+                            st_s = f"{BRIGHT_GREEN}● {pr['reason']}{rtt}{RESET}{ip_s}"
+                        elif pr["status"] == "online":
+                            online_c += 1
+                            st_s = f"{BRIGHT_CYAN}● {pr['reason']}{RESET}{ip_s}"
+                        else:
+                            dead_c += 1
+                            st_s = f"{BRIGHT_RED}✕ Dead ({pr['reason']}){RESET}{ip_s}"
+                    print(f"  {idx:>2}. {entry:<34} {st_s}")
+                if tested:
+                    print(
+                        f"\n  Summary: {len(addnodes)} total  |  "
+                        f"{BRIGHT_GREEN}{online_c} online ({conn_c} connected){RESET}  |  "
+                        f"{BRIGHT_RED if dead_c else GRAY}{dead_c} dead{RESET}"
+                    )
+            if notice:
+                print(f"\n  {BRIGHT_YELLOW}{notice}{RESET}")
+                notice = ""
+            print(
+                f"\n{GRAY}[t] Test All  [a] Add host  [p] Paste & Test List  [d#] Delete #  "
+                f"[x] Remove Dead  [l] Apply Live RPC  [Enter/q] Back{RESET}"
+            )
+            try:
+                cmd = input("> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                return
+            low = cmd.lower()
+            if not low or low == "q":
+                return
+            if low == "t":
+                if not addnodes:
+                    notice = "No addnodes to test"
+                    continue
+                print(f"{GRAY}Testing {len(addnodes)} addnode(s) concurrently...{RESET}", flush=True)
+                results, summary = gridcoin_conf.probe_addnodes(addnodes, node_cfg=node_cfg, network=net, timeout=2.5)
+                for e, r in zip(addnodes, results):
+                    probe_map[e] = r
+                notice = f"Tested {summary['total']}: {summary['online']} online ({summary['connected']} connected), {summary['dead']} dead"
+            elif low == "a":
+                try:
+                    raw_h = input("Addnode host[:port] (empty to cancel): ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    continue
+                cands = gridcoin_conf.parse_addnode_candidates(raw_h)
+                added = 0
+                for c in cands:
+                    if c not in addnodes:
+                        addnodes.append(c)
+                        added += 1
+                if added:
+                    dirty = True
+                    notice = f"Added {added} addnode(s)"
+            elif low == "p":
+                print(f"{GRAY}Paste addnode lines below (empty line finishes):{RESET}")
+                lines = []
+                while True:
+                    try:
+                        ln = input()
+                    except (EOFError, KeyboardInterrupt):
+                        break
+                    if not ln.strip():
+                        break
+                    lines.append(ln)
+                cands = gridcoin_conf.parse_addnode_candidates("\n".join(lines))
+                if not cands:
+                    notice = "No valid hostnames parsed"
+                    continue
+                print(f"{GRAY}Testing {len(cands)} candidate node(s)...{RESET}", flush=True)
+                results, summary = gridcoin_conf.probe_addnodes(cands, node_cfg=node_cfg, network=net, timeout=2.5)
+                for r in results:
+                    col = BRIGHT_GREEN if r["online"] else BRIGHT_RED
+                    sym = "●" if r["online"] else "✕"
+                    print(f"  {col}{sym} {r['entry']:<32} {r['reason']}{RESET}")
+                print(f"\nFound {summary['online']} online / {summary['dead']} dead.")
+                try:
+                    ans = input("Import [o] Online only / [a] All / [n] Cancel [o]: ").strip().lower() or "o"
+                except (EOFError, KeyboardInterrupt):
+                    continue
+                if ans in ("o", "a"):
+                    chosen = [r for r in results if (r["online"] if ans == "o" else True)]
+                    added = 0
+                    for r in chosen:
+                        if r["entry"] not in addnodes:
+                            addnodes.append(r["entry"])
+                            added += 1
+                        probe_map[r["entry"]] = r
+                    if added:
+                        dirty = True
+                    notice = f"Imported {added} new addnode(s)"
+            elif low == "x":
+                before = len(addnodes)
+                kept = []
+                for e in addnodes:
+                    pr = probe_map.get(e)
+                    if pr is not None and not pr.get("online"):
+                        probe_map.pop(e, None)
+                        continue
+                    kept.append(e)
+                removed = before - len(kept)
+                addnodes = kept
+                if removed:
+                    dirty = True
+                    notice = f"Removed {removed} dead addnode(s)"
+                else:
+                    notice = "No tested dead addnodes to remove (press [t] first)"
+            elif low == "l":
+                targets = [e for e in addnodes if (probe_map.get(e) or {}).get("online", True)] if probe_map else list(addnodes)
+                ok, msg = gridcoin_conf.apply_live_addnodes(node_cfg, targets)
+                notice = msg
+            elif low.startswith("d") and low[1:].isdigit():
+                idx = int(low[1:]) - 1
+                if 0 <= idx < len(addnodes):
+                    rm = addnodes.pop(idx)
+                    probe_map.pop(rm, None)
+                    dirty = True
+                    notice = f"Removed {rm}"
+
+    while True:
+        _clear_screen()
+        loc_tag = "Demo" if is_demo else ("Remote SSH" if is_remote else "Local")
+        sec_tag = f"[{target_sec}]" if target_sec else "Global"
+        dirty_tag = f" {BRIGHT_YELLOW}(unsaved){RESET}" if dirty else ""
+        print(f"{BOLD}{BRIGHT_CYAN}GRIDCOINRESEARCH.CONF EDITOR{RESET}  {GRAY}{conf_path}  ({loc_tag} • {sec_tag}){RESET}{dirty_tag}")
+        print(f"{GRAY}Changes take effect after restarting gridcoinresearchd (0600 atomic save + .bak backup).{RESET}\n")
+
+        tab_line = []
+        for idx, (_cid, ctitle, _cdesc) in enumerate(cats):
+            short = ctitle.split(" ", 1)[-1]
+            if idx == cat_idx:
+                tab_line.append(f"{BOLD}{BRIGHT_CYAN}[{idx + 1}:{short}]{RESET}")
+            else:
+                tab_line.append(f"{GRAY}{idx + 1}:{short}{RESET}")
+        raw_lbl = f"{BOLD}{BRIGHT_CYAN}[6:Raw INI]{RESET}" if cat_idx == 5 else f"{GRAY}6:Raw INI{RESET}"
+        tab_line.append(raw_lbl)
+        print("  " + "  ".join(tab_line) + "\n")
+
+        cur_opts = []
+        if cat_idx < 5:
+            cid, _ctitle, cdesc = cats[cat_idx]
+            print(f"  {GRAY}{cdesc}{RESET}\n")
+            cur_opts = [o for o in gridcoin_conf.CONF_OPTIONS if o["cat"] == cid]
+            for idx, opt in enumerate(cur_opts, 1):
+                ck = opt["key"]
+                v = values.get(ck, "")
+                if opt["kind"] == "secret" and v:
+                    v_disp = f"{BRIGHT_YELLOW}•••••• (set){RESET}"
+                elif v:
+                    v_disp = f"{BRIGHT_GREEN}{v}{RESET}"
+                else:
+                    def_s = f"default: {opt['default']}" if opt.get("default") else "unset"
+                    v_disp = f"{GRAY}({def_s}){RESET}"
+                print(f"  [e{idx}] {BOLD}{opt['label']}{RESET} {GRAY}({ck}){RESET} = {v_disp}")
+                print(f"      {GRAY}{opt['desc']}{RESET}")
+            if cid == "research":
+                print(f"\n  {BOLD}Side-Staking (sidestake=):{RESET} {len(sidestakes)} entry(ies)  {GRAY}(press [e] to manage){RESET}")
+                for ss in sidestakes[:5]:
+                    print(f"      • {ss}")
+            elif cid == "network":
+                dead_c = sum(1 for e in addnodes if (probe_map.get(e) or {}).get("online") is False)
+                on_c = sum(1 for e in addnodes if (probe_map.get(e) or {}).get("online") is True)
+                stat_s = f" ({on_c} online, {dead_c} dead)" if probe_map else ""
+                print(f"\n  {BOLD}Addnodes (addnode=):{RESET} {len(addnodes)} entry(ies){stat_s}  {BRIGHT_CYAN}(press [n] to test / edit / prune){RESET}")
+                for an in addnodes[:6]:
+                    pr = probe_map.get(an)
+                    badge = (
+                        f"{BRIGHT_GREEN}● {pr['reason']}{RESET}" if (pr and pr["online"])
+                        else (f"{BRIGHT_RED}✕ {pr['reason']}{RESET}" if pr else f"{GRAY}○ untested{RESET}")
+                    )
+                    print(f"      • {an:<30} {badge}")
+                if len(addnodes) > 6:
+                    print(f"      {GRAY}... and {len(addnodes) - 6} more{RESET}")
+        else:
+            try:
+                preview = gridcoin_conf.merge_conf_text(
+                    orig_text,
+                    values,
+                    addnodes=addnodes,
+                    sidestakes=sidestakes,
+                    network=net,
+                    conf_path=conf_path,
+                    target_section=target_sec,
+                )
+            except ValueError as exc:
+                preview = f"# Validation error: {exc}\n\n{orig_text}"
+            for ln in preview.splitlines()[:35]:
+                if ln.strip().lower().startswith("rpcpassword="):
+                    print("  rpcpassword=•••••••• (masked)")
+                else:
+                    print(f"  {ln}")
+            total_lns = len(preview.splitlines())
+            if total_lns > 35:
+                print(f"  {GRAY}... ({total_lns - 35} more lines){RESET}")
+
+        if notice:
+            print(f"\n  {BRIGHT_YELLOW}{notice}{RESET}")
+            notice = ""
+
+        extra_hint = "  [e] Sidestakes" if cat_idx == 0 else ""
+        print(f"\n{GRAY}[1-6] Tab  [e1..e6] Edit option  [n] Addnodes & Check{extra_hint}  [s] Save  [q] Back{RESET}")
+        try:
+            cmd = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+        low = cmd.lower()
+        if low == "q" or not low:
+            if dirty:
+                try:
+                    c2 = input("Discard unsaved changes? [y/N]: ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    return ""
+                if c2 not in ("y", "yes"):
+                    continue
+            return ""
+        if low in ("1", "2", "3", "4", "5", "6") and len(low) == 1:
+            # Disambiguate: '1'..'6' switches tabs; 'e1'..'e9' or 'o1'..'o9' edits option
+            cat_idx = int(low) - 1
+            continue
+        if (low.startswith(("e", "o", "a")) and low[1:].isdigit()) and cat_idx < 5:
+            oi = int(low[1:]) - 1
+            if 0 <= oi < len(cur_opts):
+                _edit_option(cur_opts[oi])
+            continue
+        if low == "n":
+            _run_addnode_menu()
+            continue
+        if low == "e" and cat_idx == 0:
+            print(f"\n{BOLD}Current sidestake= entries:{RESET}")
+            for idx, ss in enumerate(sidestakes, 1):
+                print(f"  {idx}. {ss}")
+            print(f"{GRAY}Enter 'addr,pct,desc' to add, 'd#' to delete, or blank to cancel:{RESET}")
+            try:
+                scmd = input("sidestake> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                continue
+            if scmd.lower().startswith("d") and scmd[1:].isdigit():
+                si = int(scmd[1:]) - 1
+                if 0 <= si < len(sidestakes):
+                    sidestakes.pop(si)
+                    dirty = True
+                    notice = "Removed sidestake entry"
+            elif scmd:
+                sidestakes.append(scmd)
+                dirty = True
+                notice = "Added sidestake entry"
+            continue
+        if low == "s":
+            try:
+                final_text = gridcoin_conf.merge_conf_text(
+                    orig_text,
+                    values,
+                    addnodes=addnodes,
+                    sidestakes=sidestakes,
+                    network=net,
+                    conf_path=conf_path,
+                    target_section=target_sec,
+                )
+            except ValueError as exc:
+                notice = f"Validation error: {exc}"
+                continue
+            ok, msg = gridcoin_conf.save_gridcoin_conf(node_cfg, conf_path, final_text)
+            if ok:
+                orig_text = final_text
+                dirty = False
+            notice = msg
+            continue
+        notice = "Tip: use 1-6 for tabs, e1..e6 to edit an option, n for Addnode Checker, s to Save"
+

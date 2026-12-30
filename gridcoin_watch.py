@@ -15,6 +15,7 @@ from cli.terminal_dialogs import (
     prompt_backup_wallet,
     prompt_banned_peers,
     prompt_beacon_status,
+    prompt_conf_editor,
     prompt_create_poll,
     prompt_export_transactions,
     prompt_log_search,
@@ -515,6 +516,15 @@ def main():
                 term.enter()
                 last_frame = ""
                 trigger_poll()
+            elif action == "CONF_EDITOR":
+                node, _ = active_node()
+                is_test = bool(((snap or {}).get("summary") or {}).get("is_testnet")) or node.get("network") == "testnet"
+                term.leave()
+                msg = prompt_conf_editor(node, is_testnet=is_test)
+                term.enter()
+                last_frame = ""
+                if msg:
+                    toast, toast_until = msg[:40], time.monotonic() + 3.0
             elif action == "DAEMON_INFO":
                 node, _ = active_node()
                 term.leave()

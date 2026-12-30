@@ -166,6 +166,7 @@ def read_key(timeout=0.15):
         "v": "INSPECT",
         "V": "POLL_VOTE",
         "f": "POLL_TOGGLE_FINISHED",
+        "F": "CONF_EDITOR",
         "r": "REFRESH",
         "R": "WALLET_RECEIVE",
         "t": "CYCLE_THEME",

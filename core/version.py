@@ -11,7 +11,7 @@ import webbrowser
 
 APP_NAME = "Gridcoin Monitor"
 APP_SLUG = "gridcoin_mon"
-APP_VERSION = "0.9.1"
+APP_VERSION = "0.9.2"
 APP_DESCRIPTION = "Zero-dependency GTK 4 desktop and interactive Terminal monitor for local and remote Gridcoin daemons"
 APP_AUTHOR = "Tarmo Ilves"
 APP_LICENSE = "MIT License"

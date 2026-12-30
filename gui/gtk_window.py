@@ -196,6 +196,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         add_item(col_right, "📈 Statistics & Charts (G)", lambda *_: self._open_statistics(), "Earnings, Staking Frequency, UTXO Histogram, Net Traffic & Node Trends")
         add_item(col_right, "⌨ RPC Console (>)", lambda *_: self._open_rpc_console(), "Run JSON-RPC commands safely with redacted history")
         add_item(col_right, "ℹ Daemon Info & Updates (i)", lambda *_: self._open_daemon_info(), "Inspect gridcoinresearchd version, clock quorum, sync & official release status")
+        add_item(col_right, "📄 Edit gridcoinresearch.conf (F)", lambda *_: self._open_conf_editor(), "Edit daemon gridcoinresearch.conf options & test/prune addnodes")
         add_item(col_right, "⚡ MRC Reward Claim (M)", lambda *_: self._open_mrc_dialog(), "Check MRC eligibility & submit Manual Reward Claim")
         add_item(col_right, "⇄ Side-Staking Splits", lambda *_: self._open_sidestakes_dialog(), "Inspect active local & mandatory sidestakes")
         add_item(col_right, "🗳 Create Poll (N)", lambda *_: self._open_create_poll(), "Create a new Gridcoin network poll (addpoll)")
@@ -507,6 +508,9 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         if not ctrl_mod and keyval in (Gdk.KEY_i, Gdk.KEY_I):
             self._open_daemon_info()
             return True
+        if not ctrl_mod and keyval == Gdk.KEY_F:
+            self._open_conf_editor()
+            return True
         if not ctrl_mod and keyval == Gdk.KEY_W:
             self._open_stop_daemon()
             return True
@@ -570,6 +574,11 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         node, _ = self._active_node()
         is_test = bool(self._last_summary.get("is_testnet")) or node.get("network") == "testnet"
         RpcConsoleDialog(self, node, is_testnet=is_test).present()
+
+    def _open_conf_editor(self, *_):
+        from gui.gtk_conf_editor import ConfEditorDialog
+        node, _ = self._active_node()
+        ConfEditorDialog(self, node, summary=self._last_summary).present()
 
     def _open_daemon_info(self, *_):
         from gui.gtk_daemon_info import DaemonInfoDialog

@@ -30,6 +30,7 @@ SHORTCUT_SECTIONS = [
         ("G / Menu → Statistics & Charts", "On-chain Earnings (PoS/POR), Staking Freq, UTXOs, Chain Trends & Projects/Net"),
         ("> / Menu → RPC Console", "Interactive JSON-RPC console with redacted secret history"),
         ("i / Menu → Daemon Info", "Backend gridcoinresearchd version, clock quorum, sync & update check"),
+        ("F / Menu → Edit gridcoinresearch.conf", "Edit daemon config ([main]/[test]) & test/prune live vs dead addnodes"),
         ("W / Menu → Stop Daemon", "Gracefully stop gridcoinresearchd (requires STOP confirmation)"),
     ]),
     ("debug.log Panel", [
