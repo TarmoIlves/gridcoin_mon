@@ -1,5 +1,9 @@
 # ⬢ Gridcoin Monitor (`gridcoin_mon`)
 
+[![CI](https://github.com/TarmoIlves/gridcoin_mon/actions/workflows/ci.yml/badge.svg)](https://github.com/TarmoIlves/gridcoin_mon/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.9%2B-blue)
+![License: MIT](https://img.shields.io/badge/License-MIT-green)
+
 A fast, zero-pip-dependency **GTK 4 Desktop GUI** (`gridcoin-gtk`) and **interactive Terminal TUI** (`gridcoin-watch`) for monitoring and controlling local and remote headless `gridcoinresearchd` daemons — with full **Mainnet + Testnet** side-by-side support, **1:1 feature parity**, **100% on-chain analytics**, and **mandatory encrypted OpenSSH tunneling** for remote nodes.
 
 > Sibling project to [BOINC Monitor (`boinc_mon`)](https://github.com/TarmoIlves/boinc_mon).
@@ -8,6 +12,7 @@ A fast, zero-pip-dependency **GTK 4 Desktop GUI** (`gridcoin-gtk`) and **interac
 
 ## Table of Contents
 
+- [Screenshots](#screenshots)
 - [Key Features](#key-features)
 - [Security Model (Variant B)](#security-model-variant-b)
 - [Installation](#installation)
@@ -19,6 +24,20 @@ A fast, zero-pip-dependency **GTK 4 Desktop GUI** (`gridcoin-gtk`) and **interac
 - [Keyboard Shortcuts](#keyboard-shortcuts)
 - [Verification & Testing](#verification--testing)
 - [License](#license)
+
+---
+
+## Screenshots
+
+*Captured using built-in offline `--demo` mode (100% synthetic data).*
+
+| GTK 4 Desktop UI (`gridcoin-gtk`) | Terminal TUI (`gridcoin-watch`) |
+| :---: | :---: |
+| ![GTK 4 Desktop UI](docs/gridcoin_gtk.png) | ![Terminal TUI](docs/gridcoin_watch.png) |
+
+| GTK 4 On-Chain Statistics & Charts (Cairo) | Terminal TUI `btop`-Style Braille Charts |
+| :---: | :---: |
+| ![GTK 4 On-Chain Statistics](docs/statistics_gtk.png) | ![Terminal TUI Braille Charts](docs/statistics_watch.png) |
 
 ---
 
@@ -71,10 +90,19 @@ A fast, zero-pip-dependency **GTK 4 Desktop GUI** (`gridcoin-gtk`) and **interac
 **Option A — Shared Signed APT Repository (automatic updates via `apt`):**
 
 ```bash
-curl -fsSL https://tarmoilves.github.io/apt-repo/pubkey.gpg | sudo gpg --dearmor -o /usr/share/keyrings/tarmoilves-apt-repo.gpg
-echo "deb [signed-by=/usr/share/keyrings/tarmoilves-apt-repo.gpg] https://tarmoilves.github.io/apt-repo stable main" | sudo tee /etc/apt/sources.list.d/tarmoilves-apt-repo.list
+sudo mkdir -p /etc/apt/keyrings
+curl -fsSL https://tarmoilves.github.io/apt-repo/public.gpg | sudo gpg --dearmor -o /etc/apt/keyrings/tarmoilves-apt.gpg
+sudo tee /etc/apt/sources.list.d/tarmoilves.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://tarmoilves.github.io/apt-repo
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/tarmoilves-apt.gpg
+EOF
 sudo apt update && sudo apt install gridcoin-mon
 ```
+
+*(To opt into `dev` pre-release test builds, set `Suites: dev` in `/etc/apt/sources.list.d/tarmoilves.sources`.)*
 
 **Option B — Download `.deb` from GitHub Releases:**
 

@@ -15,7 +15,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 from core import analytics, gridcoin_rpc
 from gui.gtk_theme import scale_dialog_size, style_dialog_window
@@ -180,12 +180,18 @@ class StatisticsDialog(Gtk.Window):
 
         # Top control bar (Timeframe selector + Refresh)
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.lbl_status = Gtk.Label(label="Querying on-chain blocks, superblocks & wallet stats...", xalign=0, hexpand=True, wrap=True)
+        self.lbl_status = Gtk.Label(
+            label="Querying on-chain blocks, superblocks & wallet stats...",
+            xalign=0,
+            hexpand=True,
+            ellipsize=Pango.EllipsizeMode.END,
+            valign=Gtk.Align.CENTER,
+        )
         self.lbl_status.add_css_class("accent")
         top.append(self.lbl_status)
 
         self._tf_buttons = {}
-        tf_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        tf_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2, valign=Gtk.Align.CENTER)
         tf_box.add_css_class("linked")
         for key, lbl in (("7d", "7d"), ("30d", "30d"), ("90d", "90d"), ("all", "All")):
             b = Gtk.ToggleButton(label=lbl)
@@ -195,7 +201,7 @@ class StatisticsDialog(Gtk.Window):
             self._tf_buttons[key] = b
         top.append(tf_box)
 
-        self.btn_refresh = Gtk.Button(label="↻ Refresh")
+        self.btn_refresh = Gtk.Button(label="↻ Refresh", valign=Gtk.Align.CENTER)
         self.btn_refresh.connect("clicked", lambda *_: self._load_async())
         top.append(self.btn_refresh)
         root.append(top)
@@ -224,7 +230,13 @@ class StatisticsDialog(Gtk.Window):
 
         # Tab 4: On-Chain Trends (Superblocks + Sampled Blocks)
         trend_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.lbl_trend_kpi = Gtk.Label(label="", xalign=0, hexpand=True, wrap=True)
+        self.lbl_trend_kpi = Gtk.Label(
+            label="",
+            xalign=0,
+            hexpand=True,
+            ellipsize=Pango.EllipsizeMode.END,
+            valign=Gtk.Align.CENTER,
+        )
         self.lbl_trend_kpi.add_css_class("muted")
         self._trend_defs = [
             ("cpid_magnitude", "Your CPID Magnitude (Superblocks)"),
@@ -233,6 +245,7 @@ class StatisticsDialog(Gtk.Window):
             ("active_beacons", "Active Beacons (Superblocks)"),
         ]
         self.dd_trend = Gtk.DropDown.new_from_strings([lbl for _, lbl in self._trend_defs])
+        self.dd_trend.set_valign(Gtk.Align.CENTER)
         self.dd_trend.connect("notify::selected", self._on_trend_changed)
         trend_bar.append(self.lbl_trend_kpi)
         trend_bar.append(self.dd_trend)
@@ -241,9 +254,15 @@ class StatisticsDialog(Gtk.Window):
 
         # Tab 5: BOINC Projects Breakdown / Live Net Traffic
         p5_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.lbl_p5_kpi = Gtk.Label(label="", xalign=0, hexpand=True, wrap=True)
+        self.lbl_p5_kpi = Gtk.Label(
+            label="",
+            xalign=0,
+            hexpand=True,
+            ellipsize=Pango.EllipsizeMode.END,
+            valign=Gtk.Align.CENTER,
+        )
         self.lbl_p5_kpi.add_css_class("muted")
-        p5_toggle = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        p5_toggle = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2, valign=Gtk.Align.CENTER)
         p5_toggle.add_css_class("linked")
         self.btn_mode_proj = Gtk.ToggleButton(label="🔬 Projects")
         self.btn_mode_proj.set_active(True)
@@ -415,10 +434,12 @@ class StatisticsDialog(Gtk.Window):
 
         tf_lbl = self._tf.upper()
         sb_cnt = len(self._bundle.get("superblocks") or [])
-        self.lbl_status.set_text(
+        status_txt = (
             f"On-Chain ({tf_lbl})  •  {len(self._bundle['txs'])} txs  •  "
             f"{len(b_rew)} stake blocks  •  {sb_cnt} superblocks  •  {len(self._bundle['utxos'])} UTXOs"
         )
+        self.lbl_status.set_text(status_txt)
+        self.lbl_status.set_tooltip_text(status_txt)
 
         earn_parts = [
             f"Total ({tf_lbl}): +{self._earn['total_grc']:,.2f} {unit} "
@@ -464,15 +485,19 @@ class StatisticsDialog(Gtk.Window):
         cnt = ser.get("count", 0)
         if cnt < 1:
             if self._trend_metric == "cpid_magnitude":
-                self.lbl_trend_kpi.set_text("No CPID magnitude found in superblocks (Investor mode or inactive beacon).")
+                txt = "No CPID magnitude found in superblocks (Investor mode or inactive beacon)."
             else:
-                self.lbl_trend_kpi.set_text("No on-chain trend samples available for this timeframe.")
+                txt = "No on-chain trend samples available for this timeframe."
+            self.lbl_trend_kpi.set_text(txt)
+            self.lbl_trend_kpi.set_tooltip_text(txt)
             return
-        self.lbl_trend_kpi.set_text(
+        txt = (
             f"On-Chain Samples ({self._tf.upper()}): {cnt}  •  "
             f"Latest: {ser['latest']:,.4f}  •  Avg: {ser['avg']:,.4f}  •  "
             f"Min: {ser['min']:,.4f}  •  Max: {ser['max']:,.4f}"
         )
+        self.lbl_trend_kpi.set_text(txt)
+        self.lbl_trend_kpi.set_tooltip_text(txt)
 
     def _update_tab5_kpi(self):
         if not self._bundle:
@@ -482,11 +507,9 @@ class StatisticsDialog(Gtk.Window):
             pd = self._proj_data or {}
             projs = pd.get("projects") or []
             if not projs:
-                self.lbl_p5_kpi.set_text(
-                    "No active BOINC project magnitude reported by daemon (`explainmagnitude`). Switch to Net Traffic to view P2P rates."
-                )
+                txt = "No active BOINC project magnitude reported by daemon (`explainmagnitude`). Switch to Net Traffic to view P2P rates."
             else:
-                self.lbl_p5_kpi.set_text(
+                txt = (
                     f"Active Projects: {len(projs)}  •  Total Mag: {pd['total_magnitude']:,.2f}  •  "
                     f"Mag Unit: {pd['magnitude_unit']:.4f} {unit}/Mag/d  •  "
                     f"Est. POR: +{pd['total_daily_grc']:,.2f} {unit}/d (+{pd['total_monthly_grc']:,.1f} {unit}/mo)"
@@ -494,11 +517,13 @@ class StatisticsDialog(Gtk.Window):
         else:
             tr = self._bundle.get("traffic") or []
             last = tr[-1] if tr else {"rx_kbs": 0.0, "tx_kbs": 0.0}
-            self.lbl_p5_kpi.set_text(
+            txt = (
                 f"Total Recv: {gridcoin_rpc.fmt_bytes(self._bundle['bytes_recv'])}  •  "
                 f"Total Sent: {gridcoin_rpc.fmt_bytes(self._bundle['bytes_sent'])}  •  "
                 f"Live RX (cyan): {last['rx_kbs']:.2f} KB/s  •  TX (amber): {last['tx_kbs']:.2f} KB/s  (auto-samples every 5s)"
             )
+        self.lbl_p5_kpi.set_text(txt)
+        self.lbl_p5_kpi.set_tooltip_text(txt)
 
     # ---- Cairo Chart Drawing Functions ----
 
