@@ -377,12 +377,13 @@ def _demo_peers(is_test):
     return rows
 
 
-def _demo_superblocks(lookback, cpid, is_test):
+def _demo_superblocks(lookback, cpid, is_test, display_contract=False):
     now = _now_int()
     best = _base_height(is_test)
     latest_sb = (best // 960) * 960
     n = max(2, min(int(lookback or 30), 120))
     base_mag = 68.0 if is_test else 142.5
+    base_projs = _demo_contract_average(is_test)["contract"]["projects"] if display_contract else None
     rows = []
     ts_cur = now - 21400
     for i in range(n):
@@ -408,6 +409,26 @@ def _demo_superblocks(lookback, cpid, is_test):
             # Gentle realistic upward trend over lookback window
             mag_val = max(10.0, base_mag - i * 0.65 + 4.5 * math.sin(i * 0.4))
             entry["magnitude"] = round(mag_val, 2)
+        if display_contract and base_projs:
+            c_projs = {}
+            for p_idx, (pk, pv) in enumerate(base_projs.items()):
+                # Smooth realistic RAC & participant drift over lookback window (oldest -> newest)
+                drift = 1.0 - i * (0.0022 if p_idx % 2 == 0 else -0.0014)
+                wave = 0.045 * math.sin(i * 0.35 + p_idx * 1.1)
+                factor = max(0.55, drift + wave)
+                avg_factor = max(0.60, drift * 0.99 + 0.03 * math.cos(i * 0.28 + p_idx))
+                c_projs[pk] = {
+                    "average_rac": round(pv["average_rac"] * avg_factor, 1),
+                    "rac": round(pv["rac"] * factor, 1),
+                    "total_credit": round(max(1.0, pv["total_credit"] - i * pv["rac"] * 0.85), 1),
+                }
+            entry["contract_contents"] = {
+                "version": 3,
+                "projects": c_projs,
+                "project_greylist_status": [
+                    {"project": "rosetta@home", "status": "Automatically Greylisted"},
+                ],
+            }
         rows.append(entry)
     return rows
 
@@ -459,14 +480,97 @@ def _demo_list_manifests(is_test):
 
 
 def _demo_contract_average(is_test):
+    """Emit the exact real Gridcoin 5.4/5.5 nested `currentcontractaverage` schema."""
     scale = 0.25 if is_test else 1.0
+    user_cpid = DEMO_CPID_TEST if is_test else DEMO_CPID_MAIN
+    user_mag = 68.0 if is_test else 142.5
+
+    projects = {
+        "milkyway@home": {
+            "average_rac": round(162400.0 * scale, 1),
+            "rac": round(58464000.0 * scale, 1),
+            "total_credit": round(192_400_000_000.0 * scale, 1),
+        },
+        "einstein@home": {
+            "average_rac": round(637250.0 * scale, 1),
+            "rac": round(520633250.0 * scale, 1),
+            "total_credit": round(379_875_000_000.0 * scale, 1),
+        },
+        "World_Community_Grid": {
+            "average_rac": round(94200.0 * scale, 1),
+            "rac": round(70273200.0 * scale, 1),
+            "total_credit": round(215_900_000_000.0 * scale, 1),
+        },
+        "Amicable_Numbers": {
+            "average_rac": round(251300.0 * scale, 1),
+            "rac": round(144748800.0 * scale, 1),
+            "total_credit": round(327_968_000_000.0 * scale, 1),
+        },
+        "asteroids@home": {
+            "average_rac": round(112600.0 * scale, 1),
+            "rac": round(26123200.0 * scale, 1),
+            "total_credit": round(98_450_000_000.0 * scale, 1),
+        },
+        "nfs@home": {
+            "average_rac": round(68500.0 * scale, 1),
+            "rac": round(15344000.0 * scale, 1),
+            "total_credit": round(41_200_000_000.0 * scale, 1),
+        },
+        "SiDock@home": {
+            "average_rac": round(32400.0 * scale, 1),
+            "rac": round(5961600.0 * scale, 1),
+            "total_credit": round(18_700_000_000.0 * scale, 1),
+        },
+        "rosetta@home": {
+            "average_rac": round(41300.0 * scale, 1),
+            "rac": round(11894400.0 * scale, 1),
+            "total_credit": round(62_300_000_000.0 * scale, 1),
+        },
+    }
+
+    all_cpid_credits = [
+        {"project": "milkyway@home", "all_cpid_total_credit": round(812_000_000_000.0 * scale, 1)},
+        {"project": "einstein@home", "all_cpid_total_credit": round(2_450_000_000_000.0 * scale, 1)},
+        {"project": "World_Community_Grid", "all_cpid_total_credit": round(1_680_000_000_000.0 * scale, 1)},
+        {"project": "Amicable_Numbers", "all_cpid_total_credit": round(1_156_537_000_000.0 * scale, 1)},
+        {"project": "asteroids@home", "all_cpid_total_credit": round(520_000_000_000.0 * scale, 1)},
+        {"project": "nfs@home", "all_cpid_total_credit": round(240_000_000_000.0 * scale, 1)},
+        {"project": "SiDock@home", "all_cpid_total_credit": round(96_000_000_000.0 * scale, 1)},
+        {"project": "rosetta@home", "all_cpid_total_credit": round(710_000_000_000.0 * scale, 1)},
+    ]
+
+    # Realistic power-law magnitude distribution across 60 synthetic CPIDs + demo user's CPID
+    magnitudes = {user_cpid: user_mag}
+    top_vals = [
+        4914.0, 4714.0, 2468.0, 1989.0, 1978.0, 1040.0, 974.0, 973.0, 971.0, 927.0,
+        900.0, 855.0, 766.0, 590.0, 573.0, 526.0, 459.0, 398.0, 392.0, 320.0,
+        306.0, 293.0, 275.0, 263.0, 260.0, 222.0, 212.0, 211.0, 205.0, 199.0,
+        193.0, 170.0, 164.0, 159.0, 154.0, 139.0, 137.0, 129.0, 116.0, 115.0,
+        114.0, 108.0, 100.0, 99.0, 98.0, 97.0, 94.0, 92.0, 87.0, 80.0,
+        75.0, 72.0, 66.0, 63.0, 58.0, 48.0, 40.0, 32.0, 24.0, 14.0,
+    ]
+    for i, mv in enumerate(top_vals, 1):
+        cid = f"{'77' if is_test else '55'}{i:030x}"
+        magnitudes[cid] = round(mv * (0.45 if is_test else 1.0), 2)
+
+    avg_m = sum(magnitudes.values()) / float(len(magnitudes))
     return {
-        "MilkyWay@home": {"avg_rac": round(162400.0 * scale, 1), "total_rac": round(58400000.0 * scale, 1), "cpid_count": int(360 * scale) or 18},
-        "Einstein@Home": {"avg_rac": round(218500.0 * scale, 1), "total_rac": round(91800000.0 * scale, 1), "cpid_count": int(420 * scale) or 21},
-        "World Community Grid": {"avg_rac": round(94200.0 * scale, 1), "total_rac": round(48900000.0 * scale, 1), "cpid_count": int(519 * scale) or 26},
-        "Rosetta@home": {"avg_rac": round(41300.0 * scale, 1), "total_rac": round(11900000.0 * scale, 1), "cpid_count": int(288 * scale) or 14},
-        "Asteroids@home": {"avg_rac": round(112600.0 * scale, 1), "total_rac": round(26100000.0 * scale, 1), "cpid_count": int(232 * scale) or 11},
-        "PrimeGrid": {"avg_rac": round(385000.0 * scale, 1), "total_rac": round(142500000.0 * scale, 1), "cpid_count": int(370 * scale) or 19},
+        "contract": {
+            "version": 3,
+            "magnitudes": magnitudes,
+            "projects": projects,
+            "beacons": [],
+            "project_greylist_status": [
+                {"project": "rosetta@home", "status": "Automatically Greylisted"},
+            ],
+            "project_all_cpid_total_credits": all_cpid_credits,
+        },
+        "beacon_count": 78 if is_test else 1352,
+        "avg_mag": round(avg_m, 4),
+        "beacon_participant_count": len(magnitudes),
+        "superblock_valid": True,
+        "quorum_hash": "306bb0af8f4bd9e5217d6062837eac6bc3266926e4980f03039d775946197193",
+        "size": 8420 if is_test else 21433,
     }
 
 
@@ -637,12 +741,90 @@ def demo_rpc_call(node_cfg, method, params=None):
         ]
     if m == "listprojects":
         return {
-            "milkyway@home": {"display_name": "MilkyWay@home", "status": "Active", "display_url": "https://milkyway.cs.rpi.edu/milkyway/"},
-            "einstein@home": {"display_name": "Einstein@Home", "status": "Active", "display_url": "https://einsteinathome.org/"},
-            "world community grid": {"display_name": "World Community Grid", "status": "Active", "display_url": "https://www.worldcommunitygrid.org/"},
-            "nfs@home": {"display_name": "NFS@Home", "status": "Active", "display_url": "https://escatter11.fullerton.edu/nfs/"},
-            "asteroids@home": {"display_name": "Asteroids@home", "status": "Active", "display_url": "https://asteroidsathome.net/boinc/"},
-            "siDock@home": {"display_name": "SiDock@home", "status": "Active", "display_url": "https://www.sidock.si/sidock/"},
+            "Amicable_Numbers": {
+                "version": 4,
+                "display_name": "Amicable Numbers",
+                "url": "https://sech.me/boinc/Amicable/@",
+                "base_url": "https://sech.me/boinc/Amicable/",
+                "display_url": "https://sech.me/boinc/Amicable/",
+                "stats_url": "https://sech.me/boinc/Amicable/stats/",
+                "gdpr_controls": False,
+                "requires_external_adapter": False,
+                "time": "2026-12-01 22:03:40 UTC",
+                "status": "Active by Greylist Override",
+            },
+            "milkyway@home": {
+                "version": 4,
+                "display_name": "MilkyWay@home",
+                "url": "https://milkyway.cs.rpi.edu/milkyway/@",
+                "base_url": "https://milkyway.cs.rpi.edu/milkyway/",
+                "display_url": "https://milkyway.cs.rpi.edu/milkyway/",
+                "stats_url": "https://milkyway.cs.rpi.edu/milkyway/stats/",
+                "gdpr_controls": False,
+                "requires_external_adapter": False,
+                "time": "2026-05-31 22:05:59 UTC",
+                "status": "Active by Greylist Override",
+            },
+            "einstein@home": {
+                "version": 4,
+                "display_name": "Einstein@Home",
+                "url": "https://einstein.phys.uwm.edu/@",
+                "base_url": "https://einstein.phys.uwm.edu/",
+                "display_url": "https://einstein.phys.uwm.edu/",
+                "stats_url": "https://einstein.phys.uwm.edu/stats/",
+                "gdpr_controls": True,
+                "requires_external_adapter": False,
+                "time": "2026-05-31 22:01:09 UTC",
+                "status": "Active by Greylist Override",
+            },
+            "World_Community_Grid": {
+                "version": 4,
+                "display_name": "World Community Grid",
+                "url": "https://www.worldcommunitygrid.org/boinc/@",
+                "base_url": "https://www.worldcommunitygrid.org/boinc/",
+                "display_url": "https://www.worldcommunitygrid.org/",
+                "stats_url": "https://www.worldcommunitygrid.org/boinc/stats/",
+                "gdpr_controls": True,
+                "requires_external_adapter": False,
+                "time": "2026-08-07 10:02:01 UTC",
+                "status": "Active by Greylist Override",
+            },
+            "nfs@home": {
+                "version": 4,
+                "display_name": "NFS@Home",
+                "url": "https://escatter11.fullerton.edu/nfs/@",
+                "base_url": "https://escatter11.fullerton.edu/nfs/",
+                "display_url": "https://escatter11.fullerton.edu/nfs/",
+                "stats_url": "https://escatter11.fullerton.edu/nfs/stats/",
+                "gdpr_controls": False,
+                "requires_external_adapter": False,
+                "time": "2026-05-31 22:06:55 UTC",
+                "status": "Active by Greylist Override",
+            },
+            "asteroids@home": {
+                "version": 4,
+                "display_name": "Asteroids@home",
+                "url": "https://asteroidsathome.net/boinc/@",
+                "base_url": "https://asteroidsathome.net/boinc/",
+                "display_url": "https://asteroidsathome.net/boinc/",
+                "stats_url": "https://asteroidsathome.net/boinc/stats/",
+                "gdpr_controls": False,
+                "requires_external_adapter": False,
+                "time": "2026-11-11 14:00:40 UTC",
+                "status": "Active by Greylist Override",
+            },
+            "SiDock@home": {
+                "version": 4,
+                "display_name": "SiDock@home",
+                "url": "https://www.sidock.si/sidock/@",
+                "base_url": "https://www.sidock.si/sidock/",
+                "display_url": "https://www.sidock.si/sidock/",
+                "stats_url": "https://www.sidock.si/sidock/stats/",
+                "gdpr_controls": False,
+                "requires_external_adapter": False,
+                "time": "2026-11-17 14:00:17 UTC",
+                "status": "Active by Greylist Override",
+            },
         }
     if m == "getmrcinfo":
         if is_inv:
@@ -675,8 +857,9 @@ def demo_rpc_call(node_cfg, method, params=None):
         }
     if m == "superblocks":
         lookback = int(p[0]) if p else 14
+        disp_contract = bool(p[1]) if len(p) >= 2 else False
         req_cpid = str(p[2]) if len(p) >= 3 else ""
-        return _demo_superblocks(lookback, req_cpid, is_test)
+        return _demo_superblocks(lookback, req_cpid, is_test, display_contract=disp_contract)
     if m == "convergencereport":
         return _demo_convergence_report(is_test)
     if m == "listmanifests":

@@ -1088,85 +1088,382 @@ def _parse_convergence_report(raw_conv, manifests_raw=None):
     }
 
 
-def _build_project_breakdown(contract_avg, explain_mag, projects_map, contract_projects=None, convergence=None):
+def _unwrap_contract_average(contract_avg):
+    """Extract metadata, projects map, magnitudes map, greylist & all-CPID credits from `currentcontractaverage`.
+
+    Supports both the real Gridcoin 5.4/5.5 nested `{"contract": {...}, "beacon_count": ..., ...}`
+    schema and flat legacy `{project_name: {...}}` dicts.
+    """
+    if not isinstance(contract_avg, dict) or not contract_avg:
+        return {
+            "meta": {},
+            "projects": {},
+            "magnitudes": {},
+            "greylist_map": {},
+            "all_cpid_credits": {},
+        }
+
+    contract = contract_avg.get("contract") if isinstance(contract_avg.get("contract"), dict) else None
+    meta = {
+        "beacon_count": _safe_int(contract_avg.get("beacon_count"), 0),
+        "beacon_participant_count": _safe_int(contract_avg.get("beacon_participant_count"), 0),
+        "avg_mag": _safe_float(contract_avg.get("avg_mag"), 0.0),
+        "superblock_valid": contract_avg.get("superblock_valid") if isinstance(contract_avg.get("superblock_valid"), bool) else None,
+        "quorum_hash": str(contract_avg.get("quorum_hash") or "").strip(),
+        "size": _safe_int(contract_avg.get("size"), 0),
+        "contract_version": _safe_int((contract or {}).get("version"), 0),
+    }
+
+    if contract is not None:
+        projects = contract.get("projects") if isinstance(contract.get("projects"), dict) else {}
+        magnitudes = contract.get("magnitudes") if isinstance(contract.get("magnitudes"), dict) else {}
+        greylist_map = {}
+        for item in (contract.get("project_greylist_status") or []):
+            if isinstance(item, dict):
+                pn = str(item.get("project") or item.get("project_name") or item.get("name") or "").strip()
+                st = str(item.get("status") or "Greylisted").strip()
+                if pn:
+                    greylist_map[re.sub(r"[^a-z0-9]", "", pn.lower())] = (pn, st)
+        all_cpid_credits = {}
+        for item in (contract.get("project_all_cpid_total_credits") or []):
+            if isinstance(item, dict):
+                pn = str(item.get("project") or item.get("project_name") or item.get("name") or "").strip()
+                cr = _safe_float(item.get("all_cpid_total_credit") or item.get("total_credit"), 0.0)
+                if pn and cr > 0:
+                    all_cpid_credits[re.sub(r"[^a-z0-9]", "", pn.lower())] = cr
+        return {
+            "meta": meta,
+            "projects": projects,
+            "magnitudes": magnitudes,
+            "greylist_map": greylist_map,
+            "all_cpid_credits": all_cpid_credits,
+        }
+
+    # Flat legacy fallback (`{project_name: {avg_rac, total_rac, ...}}`)
+    skip_keys = {
+        "total", "summary", "average", "version", "timestamp",
+        "beacon_count", "beacon_participant_count", "avg_mag",
+        "superblock_valid", "quorum_hash", "size",
+    }
+    flat_projs = {k: v for k, v in contract_avg.items() if str(k).lower() not in skip_keys}
+    return {
+        "meta": meta,
+        "projects": flat_projs,
+        "magnitudes": {},
+        "greylist_map": {},
+        "all_cpid_credits": {},
+    }
+
+
+def _summarize_contract_avg_raw(contract_avg):
+    """Return a UI-safe copy of `currentcontractaverage` without dumping 1,200+ raw magnitude keys."""
+    if not isinstance(contract_avg, dict) or not contract_avg:
+        return {}
+    c = contract_avg.get("contract")
+    if not isinstance(c, dict):
+        return contract_avg
+    mags = c.get("magnitudes")
+    beacons = c.get("beacons")
+    if (not isinstance(mags, dict) or len(mags) <= 20) and (not isinstance(beacons, list) or len(beacons) <= 20):
+        return contract_avg
+    out = dict(contract_avg)
+    c_copy = dict(c)
+    if isinstance(mags, dict) and len(mags) > 20:
+        ranked = sorted(
+            ((str(k), _safe_float(v, 0.0)) for k, v in mags.items()),
+            key=lambda kv: (-kv[1], kv[0]),
+        )
+        c_copy.pop("magnitudes", None)
+        c_copy["magnitudes_count"] = len(ranked)
+        c_copy["top_15_magnitudes"] = {k: v for k, v in ranked[:15]}
+    if isinstance(beacons, list) and len(beacons) > 20:
+        c_copy.pop("beacons", None)
+        c_copy["beacons_count"] = len(beacons)
+    out["contract"] = c_copy
+    return out
+
+
+def estimate_project_rac_rewards(project_row, target_rac, magnitude_unit=0.25):
+    """Pure "What-If" RAC calculator for a single BOINC project row.
+
+    Estimates resulting magnitude, daily/monthly GRC, and share of project RAC if the user
+    achieves `target_rac` on this project (accounting for the user's current RAC in the pool).
+    """
+    p = project_row if isinstance(project_row, dict) else {}
+    t_rac = max(0.0, _safe_float(target_rac, 0.0))
+    mag_u = _safe_float(magnitude_unit, 0.25)
+    if mag_u <= 0:
+        mag_u = 0.25
+
+    total_rac = max(0.0, _safe_float(p.get("total_rac"), 0.0))
+    user_rac = max(0.0, _safe_float(p.get("user_rac"), 0.0))
+    mag_pool = max(0.0, _safe_float(p.get("project_mag_pool"), 0.0))
+    is_active = bool(p.get("is_active", mag_pool > 0))
+
+    if t_rac <= 0 or not is_active or mag_pool <= 0:
+        return {
+            "target_rac": round(t_rac, 2),
+            "est_mag": 0.0,
+            "est_daily_grc": 0.0,
+            "est_monthly_grc": 0.0,
+            "est_share_pct": 0.0,
+            "project_mag_pool": round(mag_pool, 2),
+            "rac_per_1_mag": _safe_float(p.get("rac_per_1_mag"), 0.0),
+            "magnitude_unit": mag_u,
+            "is_active": is_active,
+        }
+
+    # Replace user's existing RAC in the pool if present, otherwise add to total pool
+    other_rac = max(0.0, total_rac - user_rac) if (user_rac > 0 and total_rac >= user_rac) else total_rac
+    denom = other_rac + t_rac
+    frac = (t_rac / denom) if denom > 0 else 1.0
+    est_mag = frac * mag_pool
+    est_daily = est_mag * mag_u
+    est_monthly = est_daily * 30.0
+    return {
+        "target_rac": round(t_rac, 2),
+        "est_mag": round(est_mag, 2),
+        "est_daily_grc": round(est_daily, 4),
+        "est_monthly_grc": round(est_monthly, 2),
+        "est_share_pct": round(frac * 100.0, 3),
+        "project_mag_pool": round(mag_pool, 2),
+        "rac_per_1_mag": round(total_rac / mag_pool, 1) if total_rac > 0 else 0.0,
+        "magnitude_unit": mag_u,
+        "is_active": is_active,
+    }
+
+
+def _build_leaderboard(magnitudes_map, meta=None, cpid="", magnitude_unit=0.25, top_n=50):
+    """Build Network CPID Leaderboard + user rank/percentile from `contract.magnitudes`."""
+    meta = meta if isinstance(meta, dict) else {}
+    mag_u = _safe_float(magnitude_unit, 0.25)
+    if mag_u <= 0:
+        mag_u = 0.25
+    user_cpid = str(cpid or "").strip().lower()
+
+    entries = []
+    if isinstance(magnitudes_map, dict):
+        for k, v in magnitudes_map.items():
+            c = str(k or "").strip().lower()
+            m = _safe_float(v, 0.0)
+            if c and m > 0:
+                entries.append((c, m))
+    entries.sort(key=lambda kv: (-kv[1], kv[0]))
+
+    total_participants = len(entries) or _safe_int(meta.get("beacon_participant_count"), 0)
+    total_mag = sum(m for _c, m in entries)
+    avg_mag = _safe_float(meta.get("avg_mag"), 0.0)
+    if avg_mag <= 0 and entries:
+        avg_mag = total_mag / float(len(entries))
+
+    user_rank = None
+    user_mag = None
+    user_percentile = None
+    user_vs_avg_pct = None
+    if user_cpid and entries:
+        for idx, (c, m) in enumerate(entries, 1):
+            if c == user_cpid:
+                user_rank = idx
+                user_mag = round(m, 2)
+                user_percentile = round((idx / float(len(entries))) * 100.0, 2)
+                if avg_mag > 0:
+                    user_vs_avg_pct = round(((m - avg_mag) / avg_mag) * 100.0, 1)
+                break
+
+    top_cpids = []
+    for idx, (c, m) in enumerate(entries[: max(1, int(top_n))], 1):
+        top_cpids.append({
+            "rank": idx,
+            "cpid": c,
+            "cpid_short": f"{c[:10]}…{c[-6:]}" if len(c) > 18 else c,
+            "magnitude": round(m, 2),
+            "share_pct": round((m / total_mag * 100.0), 3) if total_mag > 0 else 0.0,
+            "est_daily_grc": round(m * mag_u, 2),
+            "is_user": bool(user_cpid and c == user_cpid),
+        })
+
+    return {
+        "available": bool(entries),
+        "total_participants": total_participants,
+        "beacon_count": _safe_int(meta.get("beacon_count"), 0),
+        "total_magnitude": round(total_mag, 2),
+        "avg_mag": round(avg_mag, 2),
+        "magnitude_unit": mag_u,
+        "user_cpid": user_cpid,
+        "user_rank": user_rank,
+        "user_mag": user_mag,
+        "user_percentile": user_percentile,
+        "user_vs_avg_pct": user_vs_avg_pct,
+        "top_cpids": top_cpids,
+    }
+
+
+def _build_project_breakdown(
+    contract_avg,
+    explain_mag,
+    projects_map,
+    contract_projects=None,
+    convergence=None,
+    magnitude_unit=0.25,
+):
     """Merge `currentcontractaverage`, `explainmagnitude`, `listprojects` & `convergencereport`."""
     by_key = {}
+    mag_u = _safe_float(magnitude_unit, 0.25)
+    if mag_u <= 0:
+        mag_u = 0.25
+
+    unwrapped = _unwrap_contract_average(contract_avg)
+    ca_projects = unwrapped["projects"]
+    ca_greylist = unwrapped["greylist_map"]
+    ca_all_credits = unwrapped["all_cpid_credits"]
 
     def _norm_key(name):
         return re.sub(r"[^a-z0-9]", "", str(name or "").lower())
 
     def _ensure(name):
         k = _norm_key(name)
-        if not k:
+        if not k or k == "total":
             return None
         if k not in by_key:
             by_key[k] = {
                 "name": str(name).strip(),
+                "display_name": str(name).strip(),
                 "status": "Active",
+                "whitelist_status": "",
+                "is_whitelisted": False,
+                "is_greylisted": False,
+                "is_excluded": False,
+                "is_active": True,
+                "display_url": "",
+                "stats_url": "",
+                "gdpr_controls": None,
+                "requires_external_adapter": None,
+                "whitelisted_time": "",
                 "avg_rac": 0.0,
                 "total_rac": 0.0,
+                "team_total_credit": 0.0,
                 "total_credit": 0.0,
+                "all_cpid_total_credit": 0.0,
+                "gridcoin_credit_share_pct": 0.0,
                 "cpid_count": 0,
+                "project_mag_pool": 0.0,
+                "rac_per_1_mag": 0.0,
+                "rac_per_1_grc_day": 0.0,
                 "user_rac": 0.0,
                 "user_mag": 0.0,
                 "user_share_pct": 0.0,
+                "user_rac_share_pct": 0.0,
+                "raw_whitelist": {},
+                "raw_contract": {},
             }
         return by_key[k]
 
-    # 1. Whitelist projects
+    # 1. Whitelist projects (`listprojects`)
     if isinstance(projects_map, dict):
         for pname, info in projects_map.items():
             rec = _ensure(pname)
             if not rec:
                 continue
+            rec["is_whitelisted"] = True
             if isinstance(info, dict):
+                rec["raw_whitelist"] = dict(info)
+                dn = str(info.get("display_name") or "").strip()
+                if dn:
+                    rec["display_name"] = dn
+                url = str(info.get("display_url") or info.get("base_url") or info.get("url") or "").strip()
+                if url.endswith("/@"):
+                    url = url[:-1]
+                rec["display_url"] = url
+                rec["stats_url"] = str(info.get("stats_url") or "").strip()
+                if isinstance(info.get("gdpr_controls"), bool):
+                    rec["gdpr_controls"] = info["gdpr_controls"]
+                if isinstance(info.get("requires_external_adapter"), bool):
+                    rec["requires_external_adapter"] = info["requires_external_adapter"]
+                rec["whitelisted_time"] = str(info.get("time") or "").strip()
                 st = str(info.get("status") or "").strip()
                 if st:
-                    rec["status"] = st
+                    rec["whitelist_status"] = st
+                    rec["status"] = "Active (Override)" if "override" in st.lower() else st
+                    if "grey" in st.lower() and "active" not in st.lower():
+                        rec["is_greylisted"] = True
                 elif info.get("greylisted"):
                     rec["status"] = "Greylisted"
+                    rec["is_greylisted"] = True
 
-    # 1b. Enrich with live convergence report project states (`converged_projects`, `greylisted_projects`, `excluded_projects`)
+    # 1b. Enrich with `currentcontractaverage.contract.project_greylist_status`
+    for _k, (pname, st_g) in ca_greylist.items():
+        rec = _ensure(pname)
+        if rec and not ("override" in rec["whitelist_status"].lower()):
+            rec["is_greylisted"] = True
+            rec["status"] = "Auto-Greylisted" if "auto" in st_g.lower() else st_g
+
+    # 1c. Enrich with live convergence report project states (`converged_projects`, `greylisted_projects`, `excluded_projects`)
     if isinstance(convergence, dict):
         for pname in (convergence.get("converged_projects") or []):
             _ensure(pname)
         for gp in (convergence.get("greylisted_projects") or []):
             rec = _ensure(gp.get("project_name"))
-            if rec:
+            if rec and not ("override" in rec["whitelist_status"].lower()):
                 st_g = str(gp.get("status") or "Greylisted")
+                rec["is_greylisted"] = True
                 rec["status"] = "Auto-Greylisted" if "auto" in st_g.lower() else st_g
         for pname in (convergence.get("excluded_projects") or []):
             rec = _ensure(pname)
             if rec:
+                rec["is_excluded"] = True
                 rec["status"] = "Excluded"
 
-    # 2. `currentcontractaverage` (typically {project_name: {avg_rac/rac/total_rac/cpids/...}} or {project_name: float})
-    if isinstance(contract_avg, dict):
-        for pname, val in contract_avg.items():
+    # 2. `currentcontractaverage` (real nested `contract.projects`: {average_rac, rac, total_credit} or flat fallback)
+    if isinstance(ca_projects, dict):
+        for pname, val in ca_projects.items():
             if str(pname).lower() in ("total", "summary", "average", "version", "timestamp"):
                 continue
             rec = _ensure(pname)
             if not rec:
                 continue
             if isinstance(val, dict):
-                rec["avg_rac"] = _safe_float(
-                    val.get("avg_rac") or val.get("average_rac") or val.get("Average RAC") or val.get("rac") or val.get("RAC"),
-                    rec["avg_rac"],
+                rec["raw_contract"] = dict(val)
+                has_avg = any(k in val for k in ("average_rac", "avg_rac", "Average RAC"))
+                has_tot = any(k in val for k in ("total_rac", "Total RAC", "team_rac"))
+                avg_v = _safe_float(
+                    val.get("average_rac") if "average_rac" in val else (val.get("avg_rac") or val.get("Average RAC")),
+                    0.0,
                 )
-                rec["total_rac"] = _safe_float(
-                    val.get("total_rac") or val.get("Total RAC") or val.get("team_rac"),
-                    rec["total_rac"],
-                )
-                rec["total_credit"] = _safe_float(
-                    val.get("total_credit") or val.get("Total Credit"),
-                    rec["total_credit"],
-                )
-                rec["cpid_count"] = _safe_int(
+                # Real Gridcoin 5.4/5.5 uses `average_rac` (per-CPID avg) + `rac` (project total RAC)!
+                if has_tot:
+                    tot_v = _safe_float(val.get("total_rac") or val.get("Total RAC") or val.get("team_rac"), 0.0)
+                elif has_avg and ("rac" in val or "RAC" in val):
+                    tot_v = _safe_float(val.get("rac") if "rac" in val else val.get("RAC"), 0.0)
+                else:
+                    tot_v = 0.0
+                    if avg_v <= 0:
+                        avg_v = _safe_float(val.get("rac") or val.get("RAC"), 0.0)
+
+                if avg_v > 0:
+                    rec["avg_rac"] = avg_v
+                if tot_v > 0:
+                    rec["total_rac"] = tot_v
+                tc = _safe_float(val.get("total_credit") or val.get("Total Credit"), 0.0)
+                if tc > 0:
+                    rec["team_total_credit"] = tc
+                    rec["total_credit"] = tc
+                cp = _safe_int(
                     val.get("cpid_count") or val.get("researchers_count") or val.get("cpids") or val.get("users"),
-                    rec["cpid_count"],
+                    0,
                 )
+                if cp > 0:
+                    rec["cpid_count"] = cp
             elif isinstance(val, (int, float)):
                 rec["avg_rac"] = float(val)
+
+    # 2b. `project_all_cpid_total_credits` -> Gridcoin share of total project credit %
+    for k, all_cr in ca_all_credits.items():
+        rec = by_key.get(k)
+        if rec and all_cr > 0:
+            rec["all_cpid_total_credit"] = all_cr
+            if rec["team_total_credit"] > 0:
+                pct = (rec["team_total_credit"] / all_cr) * 100.0
+                rec["gridcoin_credit_share_pct"] = round(min(100.0, max(0.0, pct)), 2)
 
     # 3. Optional embedded superblock contract projects
     if isinstance(contract_projects, dict):
@@ -1178,8 +1475,10 @@ def _build_project_breakdown(contract_avg, explain_mag, projects_map, contract_p
                 rec["total_rac"] = _safe_float(val.get("total_rac") or val.get("rac"), 0.0)
             if rec["avg_rac"] <= 0:
                 rec["avg_rac"] = _safe_float(val.get("avg_rac") or val.get("average_rac") or val.get("rac"), 0.0)
-            if rec["total_credit"] <= 0:
-                rec["total_credit"] = _safe_float(val.get("total_credit"), 0.0)
+            if rec["team_total_credit"] <= 0:
+                tc = _safe_float(val.get("total_credit"), 0.0)
+                rec["team_total_credit"] = tc
+                rec["total_credit"] = tc
             if rec["cpid_count"] <= 0:
                 rec["cpid_count"] = _safe_int(val.get("researchers_count") or val.get("cpid_count") or val.get("cpids"), 0)
 
@@ -1195,10 +1494,33 @@ def _build_project_breakdown(contract_avg, explain_mag, projects_map, contract_p
             rec["user_rac"] = _safe_float(item.get("rac") or item.get("RAC"), 0.0)
             rec["user_mag"] = _safe_float(item.get("magnitude") or item.get("Magnitude"), 0.0)
 
+    # 5. Derive estimated CPID counts, active pool size, competition metrics & user shares
     rows = list(by_key.values())
+    active_rows = []
+    for r in rows:
+        if r["cpid_count"] <= 0 and r["total_rac"] > 0 and r["avg_rac"] > 0:
+            r["cpid_count"] = max(1, int(round(r["total_rac"] / r["avg_rac"])))
+        r["is_active"] = (not r["is_excluded"]) and (not r["is_greylisted"]) and (
+            r["is_whitelisted"] or r["total_rac"] > 0 or r["avg_rac"] > 0 or r["user_mag"] > 0
+        )
+        if r["is_active"]:
+            active_rows.append(r)
+
+    active_count = len(active_rows)
+    pool_per_project = (115000.0 / float(active_count)) if active_count > 0 else 0.0
     tot_user_mag = sum(r["user_mag"] for r in rows)
+
     for r in rows:
         r["user_share_pct"] = (r["user_mag"] / tot_user_mag * 100.0) if tot_user_mag > 0 else 0.0
+        if r["user_rac"] > 0 and r["total_rac"] > 0:
+            r["user_rac_share_pct"] = round((r["user_rac"] / r["total_rac"]) * 100.0, 4)
+        if r["is_active"] and pool_per_project > 0:
+            r["project_mag_pool"] = round(pool_per_project, 2)
+            if r["total_rac"] > 0:
+                rac_per_mag = r["total_rac"] / pool_per_project
+                r["rac_per_1_mag"] = round(rac_per_mag, 1)
+                r["rac_per_1_grc_day"] = round(rac_per_mag / mag_u, 1)
+
     rows.sort(key=lambda r: (-r["user_mag"], -r["total_rac"], -r["avg_rac"], r["name"].lower()))
     return rows
 
@@ -1212,6 +1534,7 @@ def analyze_superblocks(
     projects_map=None,
     cpid="",
     manifests_raw=None,
+    magnitude_unit=0.25,
 ):
     """Pure-function Superblock Analysis builder (easy to unit test with synthetic data)."""
     sb_age = superblock_age if isinstance(superblock_age, dict) else {}
@@ -1220,6 +1543,9 @@ def analyze_superblocks(
     age_sec = sb_age.get("Superblock Age")
     age_hours = (float(age_sec) / 3600.0) if isinstance(age_sec, (int, float)) else None
     cur_ts_str = str(sb_age.get("Superblock Timestamp") or "-")
+    mag_u = _safe_float(magnitude_unit, 0.25)
+    if mag_u <= 0:
+        mag_u = 0.25
 
     # Normalize & sort newest-first
     rows = []
@@ -1229,7 +1555,9 @@ def analyze_superblocks(
         if norm:
             rows.append(norm)
             if contract_projects is None and isinstance(item, dict):
-                c_obj = item.get("contract") if isinstance(item.get("contract"), dict) else None
+                c_obj = item.get("contract_contents") if isinstance(item.get("contract_contents"), dict) else (
+                    item.get("contract") if isinstance(item.get("contract"), dict) else None
+                )
                 if c_obj and isinstance(c_obj.get("projects"), dict):
                     contract_projects = c_obj["projects"]
 
@@ -1313,17 +1641,32 @@ def analyze_superblocks(
             "user_mag_delta": latest["delta_user_mag"],
         }
 
+    unwrapped_ca = _unwrap_contract_average(contract_avg)
+    contract_meta = unwrapped_ca["meta"]
     convergence = _parse_convergence_report(convergence_raw, manifests_raw=manifests_raw)
+    if not convergence.get("quorum_hash") and contract_meta.get("quorum_hash"):
+        convergence["quorum_hash"] = contract_meta["quorum_hash"]
+
     projects = _build_project_breakdown(
         contract_avg,
         explain_mag,
         projects_map,
         contract_projects=contract_projects,
         convergence=convergence,
+        magnitude_unit=mag_u,
     )
+    leaderboard = _build_leaderboard(
+        unwrapped_ca["magnitudes"],
+        meta=contract_meta,
+        cpid=cpid,
+        magnitude_unit=mag_u,
+        top_n=50,
+    )
+    active_project_count = sum(1 for p in projects if p.get("is_active"))
 
     return {
         "cpid": str(cpid or ""),
+        "magnitude_unit": mag_u,
         "current_height": cur_h,
         "pending_height": pend_h,
         "current_timestamp": cur_ts_str,
@@ -1342,17 +1685,30 @@ def analyze_superblocks(
         "user_mag_window_delta": mag_trend,
         "diff": diff,
         "convergence": convergence,
+        "contract_meta": contract_meta,
+        "active_project_count": active_project_count,
         "projects": projects,
+        "leaderboard": leaderboard,
         "history": rows,
         "raw": {
             "superblockage": sb_age,
             "convergencereport": convergence["raw"],
             "latest_manifests_by_scraper": convergence.get("latest_manifests") or {},
-            "currentcontractaverage": contract_avg if contract_avg is not None else {},
+            "currentcontractaverage": _summarize_contract_avg_raw(contract_avg),
             "superblocks_count": len(rows),
             "latest_superblock": latest["raw"] if latest else {},
         },
     }
+
+
+def _extract_mag_unit(mining_info):
+    if isinstance(mining_info, dict):
+        for mk in ("Magnitude Unit", "magnitude_unit", "current_magnitude_unit"):
+            if mining_info.get(mk) is not None:
+                v = _safe_float(mining_info.get(mk), 0.0)
+                if v > 0:
+                    return v
+    return 0.25
 
 
 def fetch_superblock_analysis(node_cfg, lookback=30, cpid="", timeout=12.0):
@@ -1361,7 +1717,6 @@ def fetch_superblock_analysis(node_cfg, lookback=30, cpid="", timeout=12.0):
     c_str = str(cpid or "").strip()
     valid_cpid = c_str if (c_str and c_str.upper() not in ("INVESTOR", "NONE", "-")) else ""
 
-    # If caller didn't pass CPID, try fetching getmininginfo alongside everything else
     sb_params = [lb, False, valid_cpid] if valid_cpid else [lb, False]
     calls = [
         ("superblockage", []),
@@ -1371,9 +1726,8 @@ def fetch_superblock_analysis(node_cfg, lookback=30, cpid="", timeout=12.0):
         ("explainmagnitude", []),
         ("listprojects", []),
         ("listmanifests", []),
+        ("getmininginfo", []),
     ]
-    if not valid_cpid:
-        calls.append(("getmininginfo", []))
 
     try:
         res = gridcoin_rpc.rpc_batch(node_cfg, calls, timeout=timeout)
@@ -1387,20 +1741,19 @@ def fetch_superblock_analysis(node_cfg, lookback=30, cpid="", timeout=12.0):
     explain_mag, _ = res.get(4, (None, None))
     projects_map, _ = res.get(5, (None, None))
     manifests_raw, _ = res.get(6, (None, None))
+    mi, _ = res.get(7, (None, None))
+    mag_unit = _extract_mag_unit(mi)
 
-    if not valid_cpid and 7 in res:
-        mi, _ = res.get(7, (None, None))
-        if isinstance(mi, dict):
-            found = str(mi.get("CPID") or mi.get("cpid") or "").strip()
-            if found and found.upper() not in ("INVESTOR", "NONE", "-"):
-                valid_cpid = found
-                # Re-query superblocks with CPID so user magnitude history is populated
-                try:
-                    sb_with_cpid = gridcoin_rpc.rpc_call(node_cfg, "superblocks", [lb, False, valid_cpid], timeout=timeout)
-                    if isinstance(sb_with_cpid, list):
-                        sb_list = sb_with_cpid
-                except Exception:
-                    pass
+    if not valid_cpid and isinstance(mi, dict):
+        found = str(mi.get("CPID") or mi.get("cpid") or "").strip()
+        if found and found.upper() not in ("INVESTOR", "NONE", "-"):
+            valid_cpid = found
+            try:
+                sb_with_cpid = gridcoin_rpc.rpc_call(node_cfg, "superblocks", [lb, False, valid_cpid], timeout=timeout)
+                if isinstance(sb_with_cpid, list):
+                    sb_list = sb_with_cpid
+            except Exception:
+                pass
 
     if not isinstance(sb_list, list) and not isinstance(sb_age, dict):
         err_txt = err_sb or err_age or "Daemon did not return superblock data."
@@ -1415,5 +1768,174 @@ def fetch_superblock_analysis(node_cfg, lookback=30, cpid="", timeout=12.0):
         projects_map=projects_map if isinstance(projects_map, dict) else {},
         cpid=valid_cpid,
         manifests_raw=manifests_raw if isinstance(manifests_raw, dict) else {},
+        magnitude_unit=mag_unit,
     )
+    return data, ""
+
+
+def fetch_project_detail(node_cfg, project_name, timeout=12.0):
+    """Fetch live competition, RAC, credit share & whitelist details for any single BOINC project."""
+    target_key = re.sub(r"[^a-z0-9]", "", str(project_name or "").lower())
+    if not target_key:
+        return None, 0.25, "Missing project name."
+
+    calls = [
+        ("currentcontractaverage", []),
+        ("listprojects", []),
+        ("explainmagnitude", []),
+        ("getmininginfo", []),
+        ("convergencereport", []),
+    ]
+    try:
+        res = gridcoin_rpc.rpc_batch(node_cfg, calls, timeout=timeout)
+    except Exception as exc:
+        return None, 0.25, redact_secrets(str(exc))
+
+    contract_avg, _ = res.get(0, (None, None))
+    projects_map, _ = res.get(1, (None, None))
+    explain_mag, _ = res.get(2, (None, None))
+    mi, _ = res.get(3, (None, None))
+    conv_raw, _ = res.get(4, (None, None))
+    mag_unit = _extract_mag_unit(mi)
+
+    conv = _parse_convergence_report(conv_raw if isinstance(conv_raw, dict) else {})
+    rows = _build_project_breakdown(
+        contract_avg if isinstance(contract_avg, dict) else {},
+        explain_mag if isinstance(explain_mag, list) else [],
+        projects_map if isinstance(projects_map, dict) else {},
+        convergence=conv,
+        magnitude_unit=mag_unit,
+    )
+    for r in rows:
+        if re.sub(r"[^a-z0-9]", "", r["name"].lower()) == target_key or re.sub(r"[^a-z0-9]", "", r["display_name"].lower()) == target_key:
+            return r, mag_unit, ""
+    return None, mag_unit, f"Project '{project_name}' not found in current contract or whitelist."
+
+
+def format_short_sb_date(date_str, ts=0, height=0):
+    """Format a superblock timestamp/date string cleanly as `MM-DD` for chart X-axis labels."""
+    if isinstance(ts, (int, float)) and ts > 0:
+        return datetime.datetime.fromtimestamp(int(ts), tz=datetime.timezone.utc).strftime("%m-%d")
+    s = str(date_str or "").strip()
+    if len(s) >= 10:
+        if s[4] in ("-", "/") and s[7] in ("-", "/"):
+            return s[5:10]
+        if s[2] in ("-", "/") and s[5] in ("-", "/"):
+            return s[:5]
+    return f"#{height}" if height else (s[:10] or "-")
+
+
+def analyze_project_history(superblocks_raw, project_name, user_rac=0.0):
+    """Extract historical per-superblock stats for a single BOINC project from `superblocks [N, True]`.
+
+    Pure function (zero DB, zero network) that computes chronological competition metrics:
+    `total_rac`, `avg_rac`, `cpid_count`, `rac_per_1_mag`, `total_credit`, and OLS trends.
+    """
+    target_key = re.sub(r"[^a-z0-9]", "", str(project_name or "").lower())
+    u_rac = max(0.0, _safe_float(user_rac, 0.0))
+    rows = []
+
+    for item in (superblocks_raw or []):
+        if not isinstance(item, dict):
+            continue
+        norm = _normalize_superblock_row(item)
+        if not norm:
+            continue
+        c_obj = item.get("contract_contents") if isinstance(item.get("contract_contents"), dict) else (
+            item.get("contract") if isinstance(item.get("contract"), dict) else None
+        )
+        projs_map = None
+        if c_obj and isinstance(c_obj.get("projects"), dict):
+            projs_map = c_obj["projects"]
+        elif isinstance(item.get("projects"), dict):
+            projs_map = item["projects"]
+        if not isinstance(projs_map, dict) or not projs_map:
+            continue
+
+        matched_val = None
+        for pname, pval in projs_map.items():
+            if re.sub(r"[^a-z0-9]", "", str(pname).lower()) == target_key:
+                matched_val = pval
+                break
+        if not isinstance(matched_val, dict):
+            continue
+
+        has_avg = any(k in matched_val for k in ("average_rac", "avg_rac", "Average RAC"))
+        has_tot = any(k in matched_val for k in ("total_rac", "Total RAC", "team_rac"))
+        avg_v = _safe_float(
+            matched_val.get("average_rac") if "average_rac" in matched_val else (matched_val.get("avg_rac") or matched_val.get("Average RAC")),
+            0.0,
+        )
+        if has_tot:
+            tot_v = _safe_float(matched_val.get("total_rac") or matched_val.get("Total RAC") or matched_val.get("team_rac"), 0.0)
+        elif has_avg and ("rac" in matched_val or "RAC" in matched_val):
+            tot_v = _safe_float(matched_val.get("rac") if "rac" in matched_val else matched_val.get("RAC"), 0.0)
+        else:
+            tot_v = _safe_float(matched_val.get("rac") or matched_val.get("RAC"), 0.0)
+
+        tc = _safe_float(matched_val.get("total_credit") or matched_val.get("Total Credit"), 0.0)
+        cp = _safe_int(matched_val.get("cpid_count") or matched_val.get("researchers_count") or matched_val.get("cpids"), 0)
+        if cp <= 0 and tot_v > 0 and avg_v > 0:
+            cp = max(1, int(round(tot_v / avg_v)))
+
+        grey_cnt = 0
+        if c_obj and isinstance(c_obj.get("project_greylist_status"), list):
+            grey_cnt = len(c_obj["project_greylist_status"])
+        # Active project pool denominator = total projects minus greylisted projects when total_projects includes greylisted
+        tot_p_raw = norm["total_projects"] if norm["total_projects"] > 0 else len(projs_map)
+        active_p = max(1, len(projs_map) - grey_cnt) if (grey_cnt > 0 and len(projs_map) > grey_cnt) else max(1, tot_p_raw)
+        pool = (115000.0 / float(active_p)) if active_p > 0 else 0.0
+        r1m = round(tot_v / pool, 1) if (tot_v > 0 and pool > 0) else 0.0
+        u_share_est = round((u_rac / tot_v) * 100.0, 3) if (u_rac > 0 and tot_v > 0) else None
+
+        rows.append({
+            "height": norm["height"],
+            "date": norm["date"],
+            "short_date": format_short_sb_date(norm["date"], norm["ts"], norm["height"]),
+            "ts": norm["ts"],
+            "total_rac": round(tot_v, 1),
+            "avg_rac": round(avg_v, 1),
+            "cpid_count": cp,
+            "rac_per_1_mag": r1m,
+            "total_credit": round(tc, 1),
+            "total_projects": active_p,
+            "project_mag_pool": round(pool, 2),
+            "user_share_at_current_rac": u_share_est,
+            "delta_total_rac": None,
+            "delta_cpids": None,
+        })
+
+    rows.sort(key=lambda r: r["height"], reverse=True)
+    for i in range(len(rows) - 1):
+        rows[i]["delta_total_rac"] = round(rows[i]["total_rac"] - rows[i + 1]["total_rac"], 1)
+        if rows[i]["cpid_count"] > 0 and rows[i + 1]["cpid_count"] > 0:
+            rows[i]["delta_cpids"] = rows[i]["cpid_count"] - rows[i + 1]["cpid_count"]
+
+    chron = list(reversed(rows))
+    trends = {
+        "total_rac": compute_linear_trend([r["total_rac"] for r in chron], step_unit="SB", unit_label="RAC"),
+        "avg_rac": compute_linear_trend([r["avg_rac"] for r in chron], step_unit="SB", unit_label="RAC"),
+        "cpid_count": compute_linear_trend([r["cpid_count"] for r in chron], step_unit="SB", unit_label="CPIDs"),
+        "rac_per_1_mag": compute_linear_trend([r["rac_per_1_mag"] for r in chron], step_unit="SB", unit_label="RAC"),
+    }
+
+    return {
+        "project": str(project_name or ""),
+        "count": len(rows),
+        "user_rac": u_rac,
+        "history": rows,
+        "trends": trends,
+    }
+
+
+def fetch_project_history(node_cfg, project_name, lookback=30, user_rac=0.0, timeout=20.0):
+    """Fetch on-chain project history across `lookback` superblocks via `superblocks [N, True]`."""
+    lb = max(2, min(120, _safe_int(lookback, 30)))
+    try:
+        sb_list = gridcoin_rpc.rpc_call(node_cfg, "superblocks", [lb, True], timeout=max(16.0, float(timeout)))
+    except Exception as exc:
+        return None, redact_secrets(str(exc))
+    if not isinstance(sb_list, list):
+        return None, "Daemon did not return superblock contract history."
+    data = analyze_project_history(sb_list, project_name, user_rac=user_rac)
     return data, ""

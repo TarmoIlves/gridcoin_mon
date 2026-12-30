@@ -2149,6 +2149,7 @@ def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=N
             return ""
 
     tab = 1  # 1=Overview+Projects, 2=History, 3=Raw JSON
+    lb_idx = 1  # default 30 SBs
     hist_chart_mode = False
     unit = "tGRC" if is_testnet else "GRC"
     data = None
@@ -2157,10 +2158,11 @@ def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=N
     def _load(target_cpid):
         nonlocal data, notice, cpid
         cpid = target_cpid.strip().lower()
+        lb = block_explorer.SB_LOOKBACK_CHOICES[lb_idx]
         _clear_screen()
         print(f"{BOLD}{BRIGHT_CYAN}CPID RESEARCHER INSPECTOR{RESET}\n")
-        print(f"{GRAY}Querying beacon, explainmagnitude & superblock history for {cpid}...{RESET}")
-        res, err = block_explorer.fetch_cpid_inspection(node_cfg, cpid, lookback=30, timeout=12.0)
+        print(f"{GRAY}Querying beacon, explainmagnitude & {lb}-SB history for {cpid}...{RESET}")
+        res, err = block_explorer.fetch_cpid_inspection(node_cfg, cpid, lookback=lb, timeout=14.0)
         if err or not res:
             data = None
             notice = err or "CPID lookup failed."
@@ -2171,9 +2173,10 @@ def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=N
     _load(cpid)
     while True:
         _clear_screen()
+        lb = block_explorer.SB_LOOKBACK_CHOICES[lb_idx]
         tabs = "  ".join(
             f"{BOLD}{BRIGHT_CYAN}[{i}: {nm}]{RESET}" if i == tab else f"{GRAY}[{i}: {nm}]{RESET}"
-            for i, nm in ((1, "Overview & Projects"), (2, "History"), (3, "Raw JSON"))
+            for i, nm in ((1, "Overview & Projects"), (2, f"History ({lb} SBs)"), (3, "Raw JSON"))
         )
         print(f"{BOLD}{BRIGHT_CYAN}CPID INSPECTOR — {cpid}{RESET}")
         print(f"{tabs}\n")
@@ -2248,6 +2251,7 @@ def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=N
                         use_braille=supports_braille(),
                         truecolor=supports_truecolor(),
                         unit_suffix="",
+                        zoom_y=True,
                     )
                     for ln in ch_lines:
                         print("  " + ln)
@@ -2265,7 +2269,7 @@ def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=N
                 if len(lines) > 45:
                     print(f"{GRAY}... ({len(lines) - 45} more lines truncated){RESET}")
 
-        v_hint = "  [v] Table/Chart" if tab == 2 else ""
+        v_hint = f"  [v] Table/Chart  [w] Window ({lb} SBs)" if tab == 2 else ""
         print(f"\n{GRAY}Commands: [1-3] Tabs{v_hint}  [g <cpid>] Lookup Another CPID  [i <row|height>] Inspect SB  [Enter] Back{RESET}")
         try:
             cmd = input("> ").strip()
@@ -2279,6 +2283,9 @@ def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=N
         elif low == "v":
             tab = 2
             hist_chart_mode = not hist_chart_mode
+        elif low == "w":
+            lb_idx = (lb_idx + 1) % len(block_explorer.SB_LOOKBACK_CHOICES)
+            _load(cpid)
         elif low.startswith("g"):
             arg = cmd[2:].strip() if low.startswith("g ") else ""
             if not arg:
@@ -2475,14 +2482,282 @@ def prompt_block_explorer(node_cfg, initial_block=None, initial_query=None, is_t
                 notice = "Unknown command. Use p, n, ps, ns, g <query>, l, s, c, t, tx1, j, z, or Enter."
 
 
+def prompt_project_inspector(node_cfg, project_row=None, project_name=None, magnitude_unit=0.25, is_testnet=False):
+    """Interactive cooked-mode BOINC Project Explorer + History + What-If Calculator (1:1 GTK 4 parity)."""
+    from core import block_explorer
+
+    unit = "tGRC" if is_testnet else "GRC"
+    mag_u = float(magnitude_unit or 0.25)
+    if mag_u <= 0:
+        mag_u = 0.25
+    proj = dict(project_row) if isinstance(project_row, dict) else None
+    pname = str(project_name or (proj or {}).get("name") or "").strip()
+    tab = 1  # 1=Overview & Calc, 2=On-Chain History, 3=Raw JSON
+    lb_idx = 1  # default 30 SBs
+    hist_chart_mode = True
+    hist_metric_idx = 0
+    hist_metrics = (
+        ("total_rac", "Total Project RAC", "RAC", "cyan"),
+        ("avg_rac", "Avg RAC / CPID", "RAC", "green"),
+        ("cpid_count", "Est. Active CPIDs", "CPIDs", "purple"),
+        ("rac_per_1_mag", "RAC per +1 Mag", "RAC", "amber"),
+        ("user_share_at_current_rac", "Your Share @ Cur RAC", "%", "cyan"),
+    )
+    hist_data = None
+    hist_loaded_lb = None
+    hist_attempted_lb = None
+    notice = ""
+
+    def _refresh():
+        nonlocal proj, mag_u, notice
+        if not pname:
+            notice = "No project name specified."
+            return
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}BOINC PROJECT EXPLORER{RESET}\n")
+        print(f"{GRAY}Loading live competition & whitelist stats for '{pname}'...{RESET}")
+        row, mu, err = block_explorer.fetch_project_detail(node_cfg, pname, timeout=12.0)
+        if mu and mu > 0:
+            mag_u = float(mu)
+        if err or not row:
+            notice = err or f"Project '{pname}' not found."
+        else:
+            proj = row
+            notice = ""
+
+    def _load_history(force=False):
+        nonlocal hist_data, hist_loaded_lb, hist_attempted_lb, notice
+        lb = block_explorer.SB_LOOKBACK_CHOICES[lb_idx]
+        if not force and hist_attempted_lb == lb:
+            return
+        hist_attempted_lb = lb
+        target_p = (proj or {}).get("name") or pname
+        u_rac = float((proj or {}).get("user_rac") or 0.0)
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}PROJECT HISTORY — {target_p}{RESET}\n")
+        print(f"{GRAY}Fetching {lb} on-chain superblock contracts via superblocks({lb}, true)...{RESET}")
+        hres, herr = block_explorer.fetch_project_history(node_cfg, target_p, lookback=lb, user_rac=u_rac, timeout=22.0)
+        if herr or not hres:
+            notice = herr or "Failed to load project history."
+            hist_data = None
+        else:
+            hist_data = hres
+            hist_loaded_lb = lb
+            notice = ""
+
+    if not proj or not (proj.get("total_rac") or proj.get("project_mag_pool") or proj.get("raw_contract")):
+        _refresh()
+
+    if not proj:
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}BOINC PROJECT EXPLORER{RESET}\n")
+        print(f"{BRIGHT_RED}{notice or 'Unable to load project details.'}{RESET}")
+        try:
+            input("\nPress Enter to return...")
+        except (EOFError, KeyboardInterrupt):
+            pass
+        return ""
+
+    target_rac = float(proj.get("user_rac") or 0.0) or float(proj.get("avg_rac") or 0.0) or 100000.0
+
+    while True:
+        _clear_screen()
+        lb = block_explorer.SB_LOOKBACK_CHOICES[lb_idx]
+        dname = proj.get("display_name") or proj.get("name") or "Project"
+        st = proj.get("status") or "Active"
+        st_low = st.lower()
+        st_col = BRIGHT_YELLOW if "grey" in st_low else (BRIGHT_RED if ("exclud" in st_low or "remov" in st_low) else BRIGHT_GREEN)
+        tabs_bar = "  ".join(
+            f"{BOLD}{BRIGHT_CYAN}[{i}: {nm}]{RESET}" if i == tab else f"{GRAY}[{i}: {nm}]{RESET}"
+            for i, nm in ((1, "Overview & Calc"), (2, f"History ({lb} SBs)"), (3, "Raw JSON"))
+        )
+        print(f"{BOLD}{BRIGHT_CYAN}PROJECT EXPLORER — {dname}{RESET}  [{st_col}{st}{RESET}]")
+        print(f"{tabs_bar}")
+        if notice:
+            print(f"{BRIGHT_YELLOW}{notice}{RESET}")
+        print()
+
+        if tab == 3:
+            raw_obj = {
+                "project": proj.get("name"),
+                "display_name": dname,
+                "status": st,
+                "whitelist": proj.get("raw_whitelist") or {},
+                "contract": proj.get("raw_contract") or {},
+            }
+            lines = json.dumps(raw_obj, indent=2, default=str).splitlines()
+            for ln in lines[:46]:
+                print(ln)
+            if len(lines) > 46:
+                print(f"{GRAY}... ({len(lines) - 46} more lines truncated){RESET}")
+        elif tab == 2:
+            if hist_data is None:
+                _load_history(force=False)
+            rows = (hist_data or {}).get("history") or []
+            if not rows:
+                print(f"  {GRAY}No on-chain superblock contract history found for this project.{RESET}")
+            elif hist_chart_mode:
+                from cli.terminal_box import get_terminal_size
+                from cli.terminal_charts import render_area_chart, supports_braille, supports_truecolor
+
+                mkey, mlbl, munit, mgrad = hist_metrics[hist_metric_idx]
+                chron = list(reversed(rows))
+                vals, lbls = [], []
+                for r in chron:
+                    if r.get(mkey) is None:
+                        continue
+                    vals.append(float(r[mkey]))
+                    lbls.append(r.get("short_date") or block_explorer.format_short_sb_date(r.get("date"), r.get("ts", 0), r["height"]))
+                if not vals:
+                    print(f"  {GRAY}No values for '{mlbl}' (press [m] to switch metric).{RESET}")
+                else:
+                    tr = block_explorer.compute_linear_trend(vals, step_unit="SB", unit_label=munit)
+                    t_col = BRIGHT_GREEN if tr["direction"] == "rising" else (BRIGHT_RED if tr["direction"] == "falling" else GRAY)
+                    u_note = ""
+                    if mkey == "avg_rac" and float(proj.get("user_rac") or 0.0) > 0:
+                        u_note = f"  |  {BRIGHT_CYAN}Your RAC: {float(proj['user_rac']):,.0f}{RESET}"
+                    print(f"  {BOLD}{BRIGHT_CYAN}{mlbl}{RESET}  |  {t_col}{tr['summary']}{RESET}{u_note}\n")
+                    tw, th = get_terminal_size()
+                    ch_lines = render_area_chart(
+                        vals,
+                        lbls,
+                        width=max(64, tw - 4),
+                        height=max(8, min(14, th - 12)),
+                        gradient=mgrad,
+                        use_braille=supports_braille(),
+                        truecolor=supports_truecolor(),
+                        unit_suffix=("" if munit == "RAC" else munit),
+                        zoom_y=True,
+                    )
+                    for ln in ch_lines:
+                        print("  " + ln)
+            else:
+                print(f"  {GRAY}{'HEIGHT':>10}  {'DATE (UTC)':<19}  {'CPIDS':>6}  {'AVG RAC':>10}  {'TOTAL RAC':>13}  {'RAC/1MAG':>10}{RESET}")
+                for r in rows[:24]:
+                    print(
+                        f"  {BRIGHT_CYAN}{r['height']:>10,}{RESET}  {(r.get('date') or '-')[:19]:<19}  "
+                        f"{r['cpid_count']:>6,}  {r['avg_rac']:>10,.0f}  {r['total_rac']:>13,.0f}  {BRIGHT_GREEN}{r['rac_per_1_mag']:>10,.0f}{RESET}"
+                    )
+                if len(rows) > 24:
+                    print(f"  {GRAY}... ({len(rows) - 24} older superblocks in window){RESET}")
+        else:
+            gdpr = proj.get("gdpr_controls")
+            gdpr_s = "Yes (requires stats consent)" if gdpr is True else ("No" if gdpr is False else "-")
+            print(f"{BOLD}PROFILE & WHITELIST{RESET}")
+            print(f"  {GRAY}{'Contract Key:':<24}{RESET} {proj.get('name', '-')}")
+            print(f"  {GRAY}{'Whitelist Status:':<24}{RESET} {st_col}{proj.get('whitelist_status') or st}{RESET}")
+            print(f"  {GRAY}{'GDPR Controls:':<24}{RESET} {gdpr_s}  |  {GRAY}Updated:{RESET} {proj.get('whitelisted_time') or '-'}")
+            if proj.get("display_url"):
+                print(f"  {GRAY}{'Website:':<24}{RESET} {BRIGHT_CYAN}{proj['display_url']}{RESET}")
+            if proj.get("stats_url"):
+                print(f"  {GRAY}{'BOINC Stats:':<24}{RESET} {GRAY}{proj['stats_url']}{RESET}")
+
+            cpids = int(proj.get("cpid_count") or 0)
+            avg_r = float(proj.get("avg_rac") or 0.0)
+            tot_r = float(proj.get("total_rac") or 0.0)
+            pool = float(proj.get("project_mag_pool") or 0.0)
+            r1m = float(proj.get("rac_per_1_mag") or 0.0)
+            r1g = float(proj.get("rac_per_1_grc_day") or 0.0)
+            t_cr = float(proj.get("team_total_credit") or 0.0)
+            a_cr = float(proj.get("all_cpid_total_credit") or 0.0)
+            cr_pct = float(proj.get("gridcoin_credit_share_pct") or 0.0)
+            urac = float(proj.get("user_rac") or 0.0)
+            umag = float(proj.get("user_mag") or 0.0)
+
+            print(f"\n{BOLD}COMPETITION & GRIDCOIN FOOTPRINT{RESET}")
+            print(f"  {GRAY}{'Est. Active CPIDs:':<24}{RESET} {BRIGHT_CYAN}~{cpids:,}{RESET}" if cpids > 0 else f"  {GRAY}{'Est. Active CPIDs:':<24}{RESET} -")
+            print(f"  {GRAY}{'Total / Avg RAC:':<24}{RESET} {tot_r:,.0f} total  •  {avg_r:,.1f} avg/CPID" if tot_r > 0 else f"  {GRAY}{'Total / Avg RAC:':<24}{RESET} -")
+            print(f"  {GRAY}{'Project Mag Pool:':<24}{RESET} {BRIGHT_CYAN}{pool:,.2f} mag{RESET}  |  {BRIGHT_GREEN}{r1m:,.1f} RAC / +1 Mag{RESET}" if pool > 0 else f"  {GRAY}{'Project Mag Pool:':<24}{RESET} {BRIGHT_YELLOW}0.00 (inactive / greylisted){RESET}")
+            if r1g > 0:
+                print(f"  {GRAY}{f'RAC / +1 {unit}/day:':<24}{RESET} {r1g:,.1f} RAC  (mag unit {mag_u:.4f})")
+            if urac > 0 or umag > 0:
+                print(f"  {GRAY}{'Your Contribution:':<24}{RESET} {BRIGHT_GREEN}RAC {urac:,.1f} ({float(proj.get('user_rac_share_pct') or 0.0):.3f}%)  •  Mag {umag:.2f}{RESET}")
+            if t_cr > 0 and a_cr > 0:
+                bar_w = 24
+                filled = max(0, min(bar_w, int(round(cr_pct / 100.0 * bar_w))))
+                bar_s = f"{BRIGHT_CYAN}{'█' * filled}{GRAY}{'░' * (bar_w - filled)}{RESET}"
+                print(f"  {GRAY}{'Gridcoin Credit Share:':<24}{RESET} [{bar_s}] {BRIGHT_CYAN}{cr_pct:.1f}%{RESET}  ({t_cr:,.0f} / {a_cr:,.0f})")
+
+            # What-If RAC Calculator
+            est = block_explorer.estimate_project_rac_rewards(proj, target_rac, magnitude_unit=mag_u)
+            print(f"\n{BOLD}\"WHAT-IF\" RAC CALCULATOR (Target RAC: {BRIGHT_CYAN}{target_rac:,.0f}{RESET}{BOLD}){RESET}")
+            print(
+                f"  Est. Magnitude: {BRIGHT_CYAN}{est['est_mag']:.2f}{RESET}  |  "
+                f"Est. Daily: {BRIGHT_GREEN}+{est['est_daily_grc']:,.2f} {unit}/day{RESET}  |  "
+                f"Est. 30d: {BRIGHT_GREEN}+{est['est_monthly_grc']:,.1f} {unit}{RESET}  |  "
+                f"Share: {est['est_share_pct']:.3f}%"
+            )
+
+        if tab == 2:
+            hint = f"[1-3] Tabs  [w] Window ({lb} SBs)  [v] Chart/Table  [m] Metric  [r] Refresh  [Enter] Back"
+        else:
+            hint = "[1-3] Tabs  [w <rac>] What-If RAC  [a] Avg RAC  [x] 2x Avg  [r] Refresh  [Enter] Back"
+        print(f"\n{GRAY}Commands: {hint}{RESET}")
+        try:
+            cmd = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+        notice = ""
+        if not cmd or cmd.lower() == "q":
+            return ""
+        low = cmd.lower()
+        if low in ("1", "2", "3"):
+            tab = int(low)
+            if tab == 2:
+                _load_history(force=False)
+        elif low == "j":
+            tab = 1 if tab == 3 else 3
+        elif low == "r":
+            if tab == 2:
+                _load_history(force=True)
+            else:
+                _refresh()
+        elif low == "v":
+            tab = 2
+            hist_chart_mode = not hist_chart_mode
+            _load_history(force=False)
+        elif low == "m":
+            tab = 2
+            hist_chart_mode = True
+            hist_metric_idx = (hist_metric_idx + 1) % len(hist_metrics)
+            _load_history(force=False)
+        elif low == "w" and tab == 2:
+            lb_idx = (lb_idx + 1) % len(block_explorer.SB_LOOKBACK_CHOICES)
+            _load_history(force=True)
+        elif low == "a":
+            target_rac = float(proj.get("avg_rac") or 100000.0)
+        elif low == "x":
+            target_rac = float(proj.get("avg_rac") or 100000.0) * 2.0
+        elif low == "w" or low.startswith("w "):
+            arg = cmd[2:].strip() if low.startswith("w ") else ""
+            if not arg:
+                try:
+                    arg = input("Target BOINC RAC: ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    continue
+            try:
+                val = float(arg.replace(",", "").replace(" ", ""))
+                if val < 0:
+                    raise ValueError
+                target_rac = val
+            except ValueError:
+                notice = "Enter a valid non-negative RAC number."
+        elif tab == 1 and low.replace(",", "").replace(".", "", 1).isdigit():
+            target_rac = float(low.replace(",", ""))
+        else:
+            notice = "Use 1-3 (Tabs), w (Window / What-If RAC), v (Chart/Table), m (Metric), r (Refresh), or Enter."
+
+
 def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
-    """Interactive cooked-mode Superblock Analysis & Scraper Convergence (1:1 GTK 4 parity)."""
+    """Interactive cooked-mode Superblock Analysis, Projects & Network Leaderboard (1:1 GTK 4 parity)."""
     from core import block_explorer
 
     lb_idx = 1  # default 30 superblocks
-    tab = 1  # 1=Overview, 2=History, 3=Projects, 4=Raw JSON
+    tab = 1  # 1=Overview, 2=History, 3=Projects, 4=Leaderboard, 5=Raw JSON
     hist_chart_mode = False
+    lb_show_all = False
     sb_metric_idx = 0
+    unit = "tGRC" if is_testnet else "GRC"
     sb_metrics = (
         ("active_beacons", "Active Beacons", "", "purple"),
         ("interval_hours", "SB Interval (Hours)", "h", "amber"),
@@ -2531,7 +2806,7 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
         lb = block_explorer.SB_LOOKBACK_CHOICES[lb_idx]
         tabs_bar = "  ".join(
             f"{BOLD}{BRIGHT_CYAN}[{i}: {nm}]{RESET}" if i == tab else f"{GRAY}[{i}: {nm}]{RESET}"
-            for i, nm in ((1, "Overview"), (2, "History"), (3, "Projects"), (4, "Raw JSON"))
+            for i, nm in ((1, "Overview"), (2, "History"), (3, "Projects"), (4, "Leaderboard"), (5, "Raw JSON"))
         )
         print(f"{BOLD}{BRIGHT_CYAN}SUPERBLOCK ANALYSIS{RESET}  {GRAY}(Window: {lb} SBs){RESET}")
         print(f"{tabs_bar}\n")
@@ -2544,6 +2819,7 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
             conv = data.get("convergence") or {}
             latest = data.get("latest") or {}
             diff = data.get("diff")
+            cmeta = data.get("contract_meta") or {}
             h_col = BRIGHT_RED if data.get("is_overdue") else BRIGHT_GREEN
             avg_i = data.get("avg_interval_hours")
             cad = (
@@ -2561,6 +2837,13 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
             print(f"  {GRAY}{'Late SBs (>28h):':<24}{RESET} {l_col}{late_c}{RESET} of {max(0, int(data.get('count') or 0) - 1)} intervals")
             print(f"  {GRAY}{'Active Beacons (Δ):':<24}{RESET} {int(latest.get('active_beacons') or 0):,}  ({_fmt_d(data.get('beacon_window_delta'))})")
             print(f"  {GRAY}{'Network Mag / Projs:':<24}{RESET} {float(latest.get('total_magnitude') or 0.0):,.0f}  •  {int(latest.get('total_projects') or 0)} projects")
+            if cmeta.get("beacon_participant_count") or cmeta.get("avg_mag"):
+                p_s = f"{int(cmeta.get('beacon_participant_count') or 0):,} earning CPIDs"
+                if cmeta.get("avg_mag"):
+                    p_s += f"  •  Avg Mag {float(cmeta['avg_mag']):.2f}"
+                if cmeta.get("size"):
+                    p_s += f"  •  {gridcoin_rpc.fmt_bytes(cmeta['size'])}"
+                print(f"  {GRAY}{'Contract Summary:':<24}{RESET} {p_s}")
             if latest.get("user_magnitude") is not None:
                 print(f"  {GRAY}{'Your CPID Mag (Δ):':<24}{RESET} {BRIGHT_CYAN}{latest['user_magnitude']:.2f}{RESET}  ({_fmt_d(data.get('user_mag_window_delta'), True)})")
 
@@ -2580,7 +2863,7 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
             if conv.get("convergence_datetime"):
                 print(f"  {GRAY}{'Convergence Time:':<24}{RESET} {conv['convergence_datetime']}")
             if conv.get("quorum_hash"):
-                print(f"  {GRAY}{'Convergence Hash:':<24}{RESET} {conv['quorum_hash']}")
+                print(f"  {GRAY}{'Quorum Hash:':<24}{RESET} {conv['quorum_hash']}")
             conv_p = conv.get("converged_projects") or []
             excl_p = conv.get("excluded_projects") or []
             grey_p = conv.get("greylisted_projects") or []
@@ -2611,7 +2894,7 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
                     if r.get(mkey) is None:
                         continue
                     vals.append(float(r[mkey]))
-                    lbls.append((r.get("date") or f"#{r['height']}")[5:10] if len(r.get("date") or "") >= 10 else f"#{r['height']}")
+                    lbls.append(r.get("short_date") or block_explorer.format_short_sb_date(r.get("date"), r.get("ts", 0), r["height"]))
                 tr = block_explorer.compute_linear_trend(vals, step_unit="SB", unit_label=munit)
                 t_col = BRIGHT_GREEN if tr["direction"] == "rising" else (BRIGHT_RED if tr["direction"] == "falling" else GRAY)
                 print(f"  {BOLD}{BRIGHT_CYAN}{mlbl}{RESET}  |  {t_col}{tr['summary']}{RESET}\n")
@@ -2625,6 +2908,7 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
                     use_braille=supports_braille(),
                     truecolor=supports_truecolor(),
                     unit_suffix=munit,
+                    zoom_y=True,
                 )
                 for ln in ch_lines:
                     print("  " + ln)
@@ -2650,18 +2934,57 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
 
         elif tab == 3:
             projs = data.get("projects") or []
-            print(f"{GRAY}{'PROJECT':<24} {'STATUS':<15} {'AVG RAC':>11} {'TOTAL RAC':>13} {'YOUR MAG':>9} {'SHARE':>6}{RESET}")
-            for p in projs[:28]:
+            print(f"{GRAY}{'ROW':>3} {'PROJECT':<21} {'STATUS':<13} {'CPIDS':>5} {'AVG RAC':>9} {'TOTAL RAC':>12} {'RAC/1MAG':>9} {'Y.MAG':>7}{RESET}")
+            for idx, p in enumerate(projs[:28], 1):
                 um = float(p.get("user_mag") or 0.0)
                 ar = float(p.get("avg_rac") or 0.0)
                 tr = float(p.get("total_rac") or 0.0)
-                sh = float(p.get("user_share_pct") or 0.0)
+                cp = int(p.get("cpid_count") or 0)
+                r1m = float(p.get("rac_per_1_mag") or 0.0)
+                dname = p.get("display_name") or p["name"]
                 p_c = BRIGHT_CYAN if um > 0 else RESET
                 print(
-                    f"{p_c}{p['name'][:24]:<24}{RESET} {(p.get('status') or 'Active')[:15]:<15} "
-                    f"{(f'{ar:,.0f}' if ar > 0 else '-'):>11} {(f'{tr:,.0f}' if tr > 0 else '-'):>13} "
-                    f"{(f'{um:.2f}' if um > 0 else '-'):>9} {(f'{sh:.1f}%' if sh > 0 else '-'):>6}"
+                    f"{GRAY}{idx:>3}{RESET} {p_c}{dname[:21]:<21}{RESET} {(p.get('status') or 'Active')[:13]:<13} "
+                    f"{(f'{cp:,}' if cp > 0 else '-'):>5} {(f'{ar:,.0f}' if ar > 0 else '-'):>9} "
+                    f"{(f'{tr:,.0f}' if tr > 0 else '-'):>12} {(f'{r1m:,.0f}' if r1m > 0 else '-'):>9} "
+                    f"{(f'{um:.2f}' if um > 0 else '-'):>7}"
                 )
+            print(f"\n{GRAY}Tip: type `i <row>` to open Project Explorer & What-If RAC Calculator.{RESET}")
+
+        elif tab == 4:
+            lbd = data.get("leaderboard") or {}
+            top = lbd.get("top_cpids") or []
+            tot_p = int(lbd.get("total_participants") or 0)
+            avg_m = float(lbd.get("avg_mag") or 0.0)
+            if not lbd.get("available"):
+                print(f"{GRAY}Daemon did not include contract.magnitudes in currentcontractaverage.{RESET}")
+            else:
+                if lbd.get("user_rank"):
+                    vs_a = lbd.get("user_vs_avg_pct")
+                    vs_s = f" ({vs_a:+.1f}% vs avg {avg_m:.2f})" if vs_a is not None else ""
+                    print(
+                        f"{BRIGHT_CYAN}★ Your Rank: #{lbd['user_rank']:,} / {tot_p:,}  "
+                        f"(Top {lbd['user_percentile']:.1f}%)  •  Mag {lbd['user_mag']:.2f}{vs_s}{RESET}\n"
+                    )
+                else:
+                    print(
+                        f"{GRAY}Active Earning Researchers: {tot_p:,}  •  Avg Mag: {avg_m:.2f}  •  "
+                        f"Total Mag: {float(lbd.get('total_magnitude') or 0.0):,.0f}{RESET}\n"
+                    )
+                limit = 50 if lb_show_all else 25
+                print(f"{GRAY}{'RANK':>5}  {'CPID':<34}  {'MAGNITUDE':>10}  {'SHARE':>7}  {f'EST {unit}/D':>12}{RESET}")
+                for item in top[:limit]:
+                    is_u = bool(item.get("is_user"))
+                    rc = BRIGHT_CYAN if is_u else (BRIGHT_GREEN if item["rank"] <= 3 else RESET)
+                    tag_u = " ★" if is_u else ""
+                    print(
+                        f"{rc}#{item['rank']:>4}{RESET}  {rc}{item['cpid']:<32}{tag_u:<2}{RESET}  "
+                        f"{item['magnitude']:>10,.2f}  {item['share_pct']:>6.2f}%  "
+                        f"{BRIGHT_GREEN}{item['est_daily_grc']:>12,.2f}{RESET}"
+                    )
+                if len(top) > limit:
+                    print(f"{GRAY}... showing top {limit} of {len(top)} (type `m` to toggle Top 25 / Top 50){RESET}")
+                print(f"\n{GRAY}Tip: type `i <rank>` to inspect any researcher CPID.{RESET}")
 
         else:
             lines = json.dumps(data.get("raw") or {}, indent=2, default=str).splitlines()
@@ -2670,10 +2993,17 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
             if len(lines) > 45:
                 print(f"{GRAY}... ({len(lines) - 45} more lines truncated){RESET}")
 
-        vh = "  [v] Table/Chart" + ("  [m] Metric" if hist_chart_mode else "") if tab == 2 else ""
+        extra_h = ""
+        if tab == 2:
+            extra_h = "  [v] Table/Chart" + ("  [m] Metric" if hist_chart_mode else "") + "  [c <r1> <r2>] Diff"
+        elif tab == 3:
+            extra_h = "  [i <row>] Project & Calc"
+        elif tab == 4:
+            extra_h = "  [i <rank>] Inspect CPID  [m] Top 25/50"
+        else:
+            extra_h = "  [i <height>] Inspect SB"
         print(
-            f"\n{GRAY}Commands: [1-4] Tabs{vh}  [w] Window ({lb} SBs)  [c <r1> <r2>] Diff 2 SBs  "
-            f"[i <row|height>] Inspect SB  [p] CPID  [r] Refresh  [Enter] Back{RESET}"
+            f"\n{GRAY}Commands: [1-5] Tabs{extra_h}  [w] Window ({lb} SBs)  [p] CPID  [r] Refresh  [Enter] Back{RESET}"
         )
         try:
             cmd = input("> ").strip()
@@ -2683,15 +3013,18 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
         if not cmd or cmd.lower() == "q":
             return ""
         low = cmd.lower()
-        if low in ("1", "2", "3", "4"):
+        if low in ("1", "2", "3", "4", "5"):
             tab = int(low)
         elif low == "v":
             tab = 2
             hist_chart_mode = not hist_chart_mode
         elif low == "m":
-            tab = 2
-            hist_chart_mode = True
-            sb_metric_idx = (sb_metric_idx + 1) % len(sb_metrics)
+            if tab == 4:
+                lb_show_all = not lb_show_all
+            else:
+                tab = 2
+                hist_chart_mode = True
+                sb_metric_idx = (sb_metric_idx + 1) % len(sb_metrics)
         elif low == "w":
             lb_idx = (lb_idx + 1) % len(block_explorer.SB_LOOKBACK_CHOICES)
             _reload()
@@ -2725,6 +3058,31 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
                 notice = "Usage: c <rowA> <rowB> (e.g. c 1 8)"
         elif low == "i" or low.startswith("i "):
             arg = cmd[2:].strip() if low.startswith("i ") else ""
+            if tab == 3 and data:
+                projs = data.get("projects") or []
+                idx = (int(arg) - 1) if arg.isdigit() else 0
+                if 0 <= idx < len(projs):
+                    prompt_project_inspector(
+                        node_cfg,
+                        project_row=projs[idx],
+                        magnitude_unit=float(data.get("magnitude_unit") or 0.25),
+                        is_testnet=is_testnet,
+                    )
+                else:
+                    notice = f"Enter a project row number 1..{len(projs)}."
+                continue
+            if tab == 4 and data:
+                top = (data.get("leaderboard") or {}).get("top_cpids") or []
+                if block_explorer._HEX32_RE.match(arg):
+                    prompt_cpid_inspector(node_cfg, initial_cpid=arg, is_testnet=is_testnet, summary=summary)
+                else:
+                    idx = (int(arg) - 1) if arg.isdigit() else 0
+                    if 0 <= idx < len(top):
+                        prompt_cpid_inspector(node_cfg, initial_cpid=top[idx]["cpid"], is_testnet=is_testnet, summary=summary)
+                    else:
+                        notice = f"Enter a rank 1..{len(top)} or a 32-char CPID."
+                continue
+
             target_h = None
             rows = (data or {}).get("history") or []
             if not arg:
@@ -2742,5 +3100,5 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
             else:
                 notice = "No superblock height to inspect."
         else:
-            notice = "Use 1-4, w (window), c <r1> <r2> (diff), i [row|height], p (CPID), r (refresh), or Enter."
+            notice = "Use 1-5, w (window), i <row|rank|height>, c <r1> <r2> (diff), p (CPID), r (refresh), or Enter."
 

@@ -9,6 +9,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 from core import block_explorer, gridcoin_rpc
+from core.version import open_url
 from gui.gtk_charts import _CairoChartCanvas, _draw_empty, _draw_tooltip, _fmt_short_num
 from gui.gtk_theme import clear_box, scale_dialog_size, style_dialog_window
 
@@ -520,7 +521,7 @@ class CpidInspectorDialog(Gtk.Window):
     """Inspect ANY 32-char Gridcoin researcher CPID (beacon, BOINC projects & magnitude history)."""
 
     def __init__(self, parent, node_cfg, initial_cpid="", is_testnet=False, on_inspect_block_query=None):
-        w, h = scale_dialog_size(parent, 860, 620)
+        w, h = scale_dialog_size(parent, 960, 660)
         super().__init__(
             title="CPID Researcher Inspector",
             transient_for=parent,
@@ -535,6 +536,8 @@ class CpidInspectorDialog(Gtk.Window):
         self._node_cfg = dict(node_cfg or {})
         self._is_testnet = bool(is_testnet)
         self._on_inspect_query = on_inspect_block_query
+        self._lookback = 30
+        self._cur_cpid = ""
         self._req_seq = 0
         self._raw_json_text = ""
 
@@ -582,6 +585,23 @@ class CpidInspectorDialog(Gtk.Window):
             getattr(hist_wrap, f"set_margin_{m}")(8)
 
         mode_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        lbl_w = Gtk.Label(label="Window:")
+        lbl_w.set_valign(Gtk.Align.CENTER)
+        lbl_w.add_css_class("muted")
+        mode_bar.append(lbl_w)
+
+        lb_grp = None
+        for lb in block_explorer.SB_LOOKBACK_CHOICES:
+            tb_lb = Gtk.ToggleButton(label=f"{lb} SBs")
+            tb_lb.set_valign(Gtk.Align.CENTER)
+            tb_lb.set_active(lb == self._lookback)
+            if lb_grp is None:
+                lb_grp = tb_lb
+            else:
+                tb_lb.set_group(lb_grp)
+            tb_lb.connect("toggled", self._on_cpid_lb_toggled, lb)
+            mode_bar.append(tb_lb)
+
         self.tb_cpid_table = Gtk.ToggleButton(label="📋 Table")
         self.tb_cpid_table.set_valign(Gtk.Align.CENTER)
         self.tb_cpid_table.set_active(True)
@@ -595,9 +615,10 @@ class CpidInspectorDialog(Gtk.Window):
         self.lbl_cpid_trend.set_ellipsize(Pango.EllipsizeMode.END)
         self.lbl_cpid_trend.set_valign(Gtk.Align.CENTER)
         self.lbl_cpid_trend.add_css_class("mono")
-        for w_m in (self.tb_cpid_table, self.tb_cpid_chart, self.lbl_cpid_trend):
+        for w_m in (self.tb_cpid_table, self.tb_cpid_chart):
             mode_bar.append(w_m)
         hist_wrap.append(mode_bar)
+        hist_wrap.append(self.lbl_cpid_trend)
 
         self.cpid_hist_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
         table_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, vexpand=True)
@@ -650,15 +671,25 @@ class CpidInspectorDialog(Gtk.Window):
         self.lbl_status.set_text(str(text))
         self.lbl_status.set_tooltip_text(str(text))
 
+    def _on_cpid_lb_toggled(self, btn, lb):
+        if not btn.get_active() or lb == self._lookback:
+            return
+        self._lookback = lb
+        target = self._cur_cpid or self.e_cpid.get_text().strip()
+        if target:
+            self._load_cpid(target)
+
     def _load_cpid(self, cpid_text):
         c = str(cpid_text or "").strip().lower()
+        self._cur_cpid = c
+        lb = self._lookback
         self._req_seq += 1
         seq = self._req_seq
         self.btn_go.set_sensitive(False)
-        self._set_status(f"Querying beacon, projects & superblock history for CPID {c[:12]}…", "accent")
+        self._set_status(f"Querying beacon, projects & {lb}-SB history for CPID {c[:12]}…", "accent")
 
         def _worker():
-            data, err = block_explorer.fetch_cpid_inspection(self._node_cfg, c, lookback=30, timeout=12.0)
+            data, err = block_explorer.fetch_cpid_inspection(self._node_cfg, c, lookback=lb, timeout=14.0)
             GLib.idle_add(self._on_loaded, seq, data, err)
 
         threading.Thread(target=_worker, name="gridcoin-cpid-inspect", daemon=True).start()
@@ -788,7 +819,7 @@ class CpidInspectorDialog(Gtk.Window):
         chron = list(reversed(rows))
         self._cpid_chart_points = [
             {
-                "label": (r.get("date") or f"#{r['height']}")[5:10] if len(r.get("date") or "") >= 10 else f"#{r['height']}",
+                "label": block_explorer.format_short_sb_date(r.get("date"), 0, r["height"]),
                 "full_label": f"SB #{r['height']:,}  ({r.get('date') or '-'})",
                 "value": float(r.get("magnitude") or 0.0),
                 "delta": r.get("delta"),
@@ -1320,6 +1351,570 @@ class BlockExplorerDialog(Gtk.Window):
             self._on_open_sb()
 
 
+class ProjectInspectorDialog(Gtk.Window):
+    """BOINC Project Explorer: whitelist metadata, competition stats, Gridcoin credit share & What-If RAC Calculator."""
+
+    def __init__(
+        self,
+        parent,
+        node_cfg,
+        project_row=None,
+        project_name=None,
+        magnitude_unit=0.25,
+        is_testnet=False,
+    ):
+        w, h = scale_dialog_size(parent, 1020, 690)
+        init_title = (
+            (project_row or {}).get("display_name")
+            or (project_row or {}).get("name")
+            or project_name
+            or "BOINC Project"
+        )
+        super().__init__(
+            title=f"Project Explorer — {init_title}",
+            transient_for=parent,
+            modal=True,
+            default_width=w,
+            default_height=h,
+        )
+        self.set_titlebar(Gtk.HeaderBar())
+        style_dialog_window(self, parent)
+        _attach_escape(self)
+
+        self._node_cfg = dict(node_cfg or {})
+        self._is_testnet = bool(is_testnet)
+        self._mag_unit = float(magnitude_unit or 0.25)
+        if self._mag_unit <= 0:
+            self._mag_unit = 0.25
+        self._project = dict(project_row) if isinstance(project_row, dict) else None
+        self._project_name = str(project_name or (self._project or {}).get("name") or "").strip()
+        self._raw_json_text = ""
+        self._req_seq = 0
+        self._hist_seq = 0
+        self._hist_lookback = 30
+        self._hist_loaded_for = None
+        self._hist_data = None
+        self._hist_chart_points = []
+        self._hist_chart_trend = None
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(root, f"set_margin_{m}")(14)
+        self.set_child(root)
+
+        self.lbl_status = Gtk.Label(label="", xalign=0, hexpand=True)
+        self.lbl_status.set_ellipsize(Pango.EllipsizeMode.END)
+        self.lbl_status.set_valign(Gtk.Align.CENTER)
+        self.lbl_status.add_css_class("muted")
+        root.append(self.lbl_status)
+
+        self.nb = Gtk.Notebook(vexpand=True)
+        self.nb.connect("switch-page", self._on_tab_switched)
+        root.append(self.nb)
+
+        # Tab 1: Overview & What-If Calculator
+        sc_ov = Gtk.ScrolledWindow(vexpand=True)
+        self.ov_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(self.ov_box, f"set_margin_{m}")(10)
+        sc_ov.set_child(self.ov_box)
+        self.nb.append_page(sc_ov, Gtk.Label(label="Overview & Calculator"))
+
+        # Tab 2: On-Chain Project History (14 / 30 / 60 / 90 SBs, Chart + Trend <-> Table)
+        hist_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(hist_wrap, f"set_margin_{m}")(8)
+
+        win_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        lbl_w = Gtk.Label(label="Window:")
+        lbl_w.set_valign(Gtk.Align.CENTER)
+        lbl_w.add_css_class("muted")
+        win_bar.append(lbl_w)
+
+        lb_grp = None
+        for lb in block_explorer.SB_LOOKBACK_CHOICES:
+            tb_lb = Gtk.ToggleButton(label=f"{lb} SBs")
+            tb_lb.set_valign(Gtk.Align.CENTER)
+            tb_lb.set_active(lb == self._hist_lookback)
+            if lb_grp is None:
+                lb_grp = tb_lb
+            else:
+                tb_lb.set_group(lb_grp)
+            tb_lb.connect("toggled", self._on_hist_lb_toggled, lb)
+            win_bar.append(tb_lb)
+
+        self.tb_hist_chart = Gtk.ToggleButton(label="📈 Chart + Trend")
+        self.tb_hist_chart.set_valign(Gtk.Align.CENTER)
+        self.tb_hist_chart.set_active(True)
+        self.tb_hist_table = Gtk.ToggleButton(label="📋 Table")
+        self.tb_hist_table.set_valign(Gtk.Align.CENTER)
+        self.tb_hist_table.set_group(self.tb_hist_chart)
+        self.tb_hist_chart.connect("toggled", self._on_hist_mode)
+        self.tb_hist_table.connect("toggled", self._on_hist_mode)
+
+        self._hist_metric_specs = [
+            ("total_rac", "Total Project RAC", "RAC", (0.0, 0.84, 1.0)),
+            ("avg_rac", "Avg RAC / CPID", "RAC", (0.25, 0.90, 0.55)),
+            ("cpid_count", "Est. Active CPIDs", "CPIDs", (0.72, 0.54, 1.0)),
+            ("rac_per_1_mag", "RAC per +1 Mag", "RAC", (1.0, 0.78, 0.25)),
+            ("user_share_at_current_rac", "Your Share @ Cur RAC", "%", (1.0, 0.44, 0.52)),
+        ]
+        self.dd_hist_metric = Gtk.DropDown.new_from_strings([s[1] for s in self._hist_metric_specs])
+        self.dd_hist_metric.set_valign(Gtk.Align.CENTER)
+        self.dd_hist_metric.connect("notify::selected", lambda *_: self._refresh_hist_chart())
+
+        for w_h in (self.tb_hist_chart, self.tb_hist_table, self.dd_hist_metric):
+            win_bar.append(w_h)
+        hist_wrap.append(win_bar)
+
+        self.lbl_hist_trend = Gtk.Label(label="Select History tab to load on-chain superblock project trend.", xalign=0, hexpand=True)
+        self.lbl_hist_trend.set_ellipsize(Pango.EllipsizeMode.END)
+        self.lbl_hist_trend.set_valign(Gtk.Align.CENTER)
+        self.lbl_hist_trend.add_css_class("mono")
+        hist_wrap.append(self.lbl_hist_trend)
+
+        self.proj_hist_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
+        self.proj_hist_canvas = _CairoChartCanvas(self._draw_hist_chart)
+        self.proj_hist_stack.add_named(self.proj_hist_canvas, "chart")
+
+        htbl_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, vexpand=True)
+        self.proj_hist_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.proj_hist_hdr.add_css_class("table-header-row")
+        htbl_box.append(self.proj_hist_hdr)
+        htbl_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        sc_htbl = Gtk.ScrolledWindow(vexpand=True)
+        self.proj_hist_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        sc_htbl.set_child(self.proj_hist_rows)
+        htbl_box.append(sc_htbl)
+        self.proj_hist_stack.add_named(htbl_box, "table")
+        self.proj_hist_stack.set_visible_child_name("chart")
+        hist_wrap.append(self.proj_hist_stack)
+
+        self.lbl_hist_tab = Gtk.Label(label="📈 History")
+        self.nb.append_page(hist_wrap, self.lbl_hist_tab)
+
+        # Tab 3: Raw JSON
+        sc_raw = Gtk.ScrolledWindow(vexpand=True)
+        self.tv_raw = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        self.tv_raw.add_css_class("log-view")
+        sc_raw.set_child(self.tv_raw)
+        self.nb.append_page(sc_raw, Gtk.Label(label="Raw JSON"))
+
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.btn_refresh = Gtk.Button(label="↻ Refresh Live Stats")
+        self.btn_refresh.connect("clicked", lambda *_: self._fetch_live())
+        btn_row.append(self.btn_refresh)
+        btn_row.append(Gtk.Box(hexpand=True))
+        btn_copy = Gtk.Button(label="📋 Copy JSON")
+        btn_copy.connect("clicked", lambda *_: _copy_clipboard(self._raw_json_text))
+        btn_close = Gtk.Button(label="Close")
+        btn_close.add_css_class("suggested-action")
+        btn_close.connect("clicked", lambda *_: self.close())
+        btn_row.append(btn_copy)
+        btn_row.append(btn_close)
+        root.append(btn_row)
+
+        self._calc_entry = None
+        self._calc_labels = {}
+
+        if self._project and (self._project.get("total_rac") or self._project.get("project_mag_pool") or self._project.get("raw_contract")):
+            self._render_project(self._project)
+        else:
+            self._fetch_live()
+
+    def _set_status(self, text, css="muted"):
+        for c in ("muted", "accent", "status-ok", "status-warn", "status-err"):
+            self.lbl_status.remove_css_class(c)
+        if css:
+            self.lbl_status.add_css_class(css)
+        self.lbl_status.set_text(str(text))
+        self.lbl_status.set_tooltip_text(str(text))
+
+    def _fetch_live(self):
+        if not self._project_name:
+            self._set_status("No project specified.", "status-err")
+            return
+        self._req_seq += 1
+        seq = self._req_seq
+        self.btn_refresh.set_sensitive(False)
+        self._set_status(f"Loading live contract competition & whitelist stats for '{self._project_name}'…", "accent")
+
+        def _worker():
+            row, mag_u, err = block_explorer.fetch_project_detail(self._node_cfg, self._project_name, timeout=12.0)
+            GLib.idle_add(self._on_fetched, seq, row, mag_u, err)
+
+        threading.Thread(target=_worker, name="gridcoin-proj-detail", daemon=True).start()
+
+    def _on_fetched(self, seq, row, mag_u, err):
+        if seq != self._req_seq:
+            return False
+        self.btn_refresh.set_sensitive(True)
+        if mag_u and mag_u > 0:
+            self._mag_unit = float(mag_u)
+        if err or not row:
+            self._set_status(f"Live fetch warning: {err or 'Not found'}", "status-warn")
+            if self._project:
+                self._render_project(self._project)
+            return False
+        self._project = row
+        self._render_project(row)
+        return False
+
+    def _render_project(self, p):
+        clear_box(self.ov_box)
+        unit = "tGRC" if self._is_testnet else "GRC"
+        dname = p.get("display_name") or p.get("name") or "Project"
+        st = p.get("status") or "Active"
+        st_low = st.lower()
+        st_css = "status-warn" if "grey" in st_low else ("status-err" if ("exclud" in st_low or "remov" in st_low) else "status-ok")
+        self.set_title(f"Project Explorer — {dname}")
+
+        cpids = int(p.get("cpid_count") or 0)
+        r1m = float(p.get("rac_per_1_mag") or 0.0)
+        r1g = float(p.get("rac_per_1_grc_day") or 0.0)
+        st_line = f"{dname}  •  {st}"
+        if cpids > 0:
+            st_line += f"  •  ~{cpids:,} active CPIDs"
+        if r1m > 0:
+            st_line += f"  •  {r1m:,.0f} RAC / 1 Mag"
+        self._set_status(st_line, st_css)
+
+        # Card 1: Profile & Whitelist Metadata
+        c1 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        c1.add_css_class("card-box")
+        c1.append(_make_lbl("PROJECT PROFILE & WHITELIST", css="section-title"))
+        g1 = Gtk.Grid(column_spacing=18, row_spacing=5)
+        gdpr = p.get("gdpr_controls")
+        gdpr_txt = "Yes (requires BOINC stats export consent)" if gdpr is True else ("No" if gdpr is False else "-")
+        ext_ad = p.get("requires_external_adapter")
+        ext_txt = "Yes" if ext_ad is True else ("No" if ext_ad is False else "-")
+        rows1 = [
+            ("Display Name", dname, "accent"),
+            ("Contract Key", p.get("name") or "-", "mono"),
+            ("Status", p.get("whitelist_status") or st, st_css),
+            ("GDPR Controls", gdpr_txt, "status-warn" if gdpr is True else "mono"),
+            ("External Adapter", ext_txt, "mono"),
+            ("Whitelisted / Updated", p.get("whitelisted_time") or "-", "mono"),
+        ]
+        for idx, (k, v, css) in enumerate(rows1):
+            g1.attach(_make_lbl(f"{k}:", css="muted"), 0, idx, 1, 1)
+            g1.attach(_make_lbl(v, css=(css, "mono") if css != "mono" else "mono", selectable=True, hexpand=True), 1, idx, 1, 1)
+        c1.append(g1)
+
+        url_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        d_url = str(p.get("display_url") or "").strip()
+        s_url = str(p.get("stats_url") or "").strip()
+        if d_url:
+            btn_web = Gtk.Button(label="🌐 Project Website")
+            btn_web.add_css_class("mini-btn")
+            btn_web.set_tooltip_text(d_url)
+            btn_web.connect("clicked", lambda *_, u=d_url: open_url(u))
+            url_bar.append(btn_web)
+        if s_url:
+            btn_st = Gtk.Button(label="📊 BOINC Stats")
+            btn_st.add_css_class("mini-btn")
+            btn_st.set_tooltip_text(s_url)
+            btn_st.connect("clicked", lambda *_, u=s_url: open_url(u))
+            url_bar.append(btn_st)
+        if d_url or s_url:
+            c1.append(url_bar)
+        self.ov_box.append(c1)
+
+        # Card 2: Competition & Gridcoin Network Footprint
+        c2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        c2.add_css_class("card-box")
+        c2.append(_make_lbl("COMPETITION & GRIDCOIN FOOTPRINT", css="section-title"))
+        g2 = Gtk.Grid(column_spacing=18, row_spacing=5)
+        avg_rac = float(p.get("avg_rac") or 0.0)
+        tot_rac = float(p.get("total_rac") or 0.0)
+        pool = float(p.get("project_mag_pool") or 0.0)
+        team_cr = float(p.get("team_total_credit") or 0.0)
+        all_cr = float(p.get("all_cpid_total_credit") or 0.0)
+        cr_pct = float(p.get("gridcoin_credit_share_pct") or 0.0)
+        urac = float(p.get("user_rac") or 0.0)
+        umag = float(p.get("user_mag") or 0.0)
+        urac_sh = float(p.get("user_rac_share_pct") or 0.0)
+
+        rows2 = [
+            ("Est. Active CPIDs", f"~{cpids:,}" if cpids > 0 else "-", "accent" if cpids > 0 else "muted"),
+            ("Total Project RAC", f"{tot_rac:,.0f}" if tot_rac > 0 else "-", "mono"),
+            ("Average RAC / CPID", f"{avg_rac:,.1f}" if avg_rac > 0 else "-", "mono"),
+            ("Project Magnitude Pool", f"{pool:,.2f} mag" if pool > 0 else "0.00 (inactive / greylisted)", "accent" if pool > 0 else "status-warn"),
+            ("RAC per +1 Magnitude", f"{r1m:,.1f} RAC" if r1m > 0 else "-", "status-ok" if r1m > 0 else "muted"),
+            (f"RAC per +1 {unit}/day", f"{r1g:,.1f} RAC  (unit {self._mag_unit:.4f})" if r1g > 0 else "-", "mono"),
+            (
+                "Your Contribution",
+                f"RAC {urac:,.1f} ({urac_sh:.3f}% of project)  •  Mag {umag:.2f}" if (urac > 0 or umag > 0) else "Not currently crunching",
+                "status-ok" if umag > 0 else "muted",
+            ),
+            (
+                "Total Credit (GRC / All)",
+                f"{team_cr:,.0f}  /  {all_cr:,.0f}  ({cr_pct:.1f}% Gridcoin share)" if (team_cr > 0 and all_cr > 0) else (f"{team_cr:,.0f}" if team_cr > 0 else "-"),
+                "mono",
+            ),
+        ]
+        for idx, (k, v, css) in enumerate(rows2):
+            g2.attach(_make_lbl(f"{k}:", css="muted"), 0, idx, 1, 1)
+            g2.attach(_make_lbl(v, css=(css, "mono") if css != "mono" else "mono", selectable=True, hexpand=True), 1, idx, 1, 1)
+        c2.append(g2)
+
+        if cr_pct > 0:
+            pb = Gtk.ProgressBar()
+            pb.set_fraction(max(0.0, min(1.0, cr_pct / 100.0)))
+            pb.set_show_text(True)
+            pb.set_text(f"Gridcoin Share of Project Total Credit: {cr_pct:.1f}%")
+            c2.append(pb)
+        self.ov_box.append(c2)
+
+        # Card 3: Interactive "What-If" RAC Calculator
+        c3 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        c3.add_css_class("card-box")
+        c3.append(_make_lbl('"WHAT-IF" RAC REWARD CALCULATOR', css="section-title"))
+
+        in_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        lbl_t = Gtk.Label(label="Target RAC:")
+        lbl_t.set_valign(Gtk.Align.CENTER)
+        lbl_t.add_css_class("muted")
+        self._calc_entry = Gtk.Entry(hexpand=True)
+        self._calc_entry.set_valign(Gtk.Align.CENTER)
+        self._calc_entry.set_placeholder_text("Enter expected BOINC RAC (e.g. 250000)")
+        init_rac = urac if urac > 0 else (avg_rac if avg_rac > 0 else 100000.0)
+        self._calc_entry.set_text(f"{init_rac:.0f}")
+        self._calc_entry.connect("changed", lambda *_: self._recalc_whatif())
+        in_bar.append(lbl_t)
+        in_bar.append(self._calc_entry)
+
+        presets = []
+        if urac > 0:
+            presets.append(("Your RAC", urac))
+        if avg_rac > 0:
+            presets.append(("Avg RAC", avg_rac))
+            presets.append(("2× Avg", avg_rac * 2.0))
+            presets.append(("5× Avg", avg_rac * 5.0))
+        for plbl, pval in presets:
+            b = Gtk.Button(label=plbl)
+            b.add_css_class("mini-btn")
+            b.set_valign(Gtk.Align.CENTER)
+            b.connect("clicked", lambda _b, v=pval: self._calc_entry.set_text(f"{v:.0f}"))
+            in_bar.append(b)
+        c3.append(in_bar)
+
+        g3 = Gtk.Grid(column_spacing=20, row_spacing=5)
+        self._calc_labels = {}
+        calc_fields = [
+            ("est_mag", "Estimated Magnitude", "accent"),
+            ("est_daily", f"Est. Daily Reward ({unit}/day)", "status-ok"),
+            ("est_monthly", f"Est. Monthly Reward (30d {unit})", "status-ok"),
+            ("est_share", "Est. Share of Project RAC", "mono"),
+        ]
+        for idx, (fkey, flbl, fcss) in enumerate(calc_fields):
+            g3.attach(_make_lbl(f"{flbl}:", css="muted"), 0, idx, 1, 1)
+            lv = _make_lbl("-", css=(fcss, "mono") if fcss != "mono" else "mono", selectable=True, hexpand=True)
+            self._calc_labels[fkey] = lv
+            g3.attach(lv, 1, idx, 1, 1)
+        c3.append(g3)
+        if not p.get("is_active", True):
+            c3.append(_make_lbl("Note: This project is currently greylisted or excluded from the active superblock pool.", css="status-warn"))
+        self.ov_box.append(c3)
+
+        self._recalc_whatif()
+
+        raw_payload = {
+            "project": p.get("name"),
+            "display_name": dname,
+            "status": st,
+            "competition": {
+                "cpid_count": cpids,
+                "avg_rac": avg_rac,
+                "total_rac": tot_rac,
+                "project_mag_pool": pool,
+                "rac_per_1_mag": r1m,
+                "rac_per_1_grc_day": r1g,
+                "team_total_credit": team_cr,
+                "all_cpid_total_credit": all_cr,
+                "gridcoin_credit_share_pct": cr_pct,
+            },
+            "whitelist": p.get("raw_whitelist") or {},
+            "contract": p.get("raw_contract") or {},
+        }
+        self._raw_json_text = json.dumps(raw_payload, indent=2, default=str)
+        self.tv_raw.get_buffer().set_text(self._raw_json_text)
+
+    def _recalc_whatif(self):
+        if not self._project or not self._calc_entry or not self._calc_labels:
+            return
+        unit = "tGRC" if self._is_testnet else "GRC"
+        raw_s = self._calc_entry.get_text().strip().replace(",", "").replace(" ", "")
+        try:
+            t_rac = float(raw_s) if raw_s else 0.0
+        except ValueError:
+            t_rac = 0.0
+        res = block_explorer.estimate_project_rac_rewards(self._project, t_rac, magnitude_unit=self._mag_unit)
+        self._calc_labels["est_mag"].set_text(f"{res['est_mag']:.2f}")
+        self._calc_labels["est_daily"].set_text(f"+{res['est_daily_grc']:,.2f} {unit}/day")
+        self._calc_labels["est_monthly"].set_text(f"+{res['est_monthly_grc']:,.1f} {unit}/month")
+        self._calc_labels["est_share"].set_text(f"{res['est_share_pct']:.3f}%  (pool {res['project_mag_pool']:,.1f} mag)")
+
+    def _on_tab_switched(self, _nb, _page, page_num):
+        if page_num == 1:
+            self._load_history_async(force=False)
+
+    def _on_hist_lb_toggled(self, btn, lb):
+        if not btn.get_active() or lb == self._hist_lookback:
+            return
+        self._hist_lookback = lb
+        self._load_history_async(force=True)
+
+    def _on_hist_mode(self, *_):
+        is_chart = self.tb_hist_chart.get_active()
+        self.dd_hist_metric.set_visible(is_chart)
+        self.proj_hist_stack.set_visible_child_name("chart" if is_chart else "table")
+        if is_chart:
+            self.proj_hist_canvas.queue_draw()
+
+    def _load_history_async(self, force=False):
+        pname = (self._project or {}).get("name") or self._project_name
+        if not pname:
+            return
+        key = (pname.lower(), self._hist_lookback)
+        if not force and self._hist_loaded_for == key and self._hist_data is not None:
+            return
+        self._hist_seq += 1
+        seq = self._hist_seq
+        lb = self._hist_lookback
+        u_rac = float((self._project or {}).get("user_rac") or 0.0)
+        self._set_hist_trend_label(f"Fetching {lb} on-chain superblock contracts via superblocks({lb}, true)…", "accent")
+
+        def _worker():
+            data, err = block_explorer.fetch_project_history(
+                self._node_cfg, pname, lookback=lb, user_rac=u_rac, timeout=22.0
+            )
+            GLib.idle_add(self._on_history_loaded, seq, key, data, err)
+
+        threading.Thread(target=_worker, name="gridcoin-proj-history", daemon=True).start()
+
+    def _set_hist_trend_label(self, text, css="muted"):
+        for c in ("muted", "accent", "status-ok", "status-warn", "status-err"):
+            self.lbl_hist_trend.remove_css_class(c)
+        if css:
+            self.lbl_hist_trend.add_css_class(css)
+        self.lbl_hist_trend.set_text(str(text))
+        self.lbl_hist_trend.set_tooltip_text(str(text))
+
+    def _on_history_loaded(self, seq, key, data, err):
+        if seq != self._hist_seq:
+            return False
+        if err or not data:
+            self._set_hist_trend_label(f"History unavailable: {err or 'No data'}", "status-err")
+            return False
+        self._hist_loaded_for = key
+        self._hist_data = data
+        self.lbl_hist_tab.set_text(f"📈 History ({data.get('count', 0)})")
+        self._render_hist_table(data)
+        self._refresh_hist_chart()
+        return False
+
+    def _refresh_hist_chart(self):
+        if not self._hist_data:
+            return
+        idx = int(self.dd_hist_metric.get_selected())
+        if not (0 <= idx < len(self._hist_metric_specs)):
+            idx = 0
+        mkey, mlbl, munit, _rgb = self._hist_metric_specs[idx]
+        rows = self._hist_data.get("history") or []
+        chron = list(reversed(rows))
+        pts = []
+        for r in chron:
+            v = r.get(mkey)
+            if v is None:
+                continue
+            d_val = r.get("delta_total_rac") if mkey == "total_rac" else (r.get("delta_cpids") if mkey == "cpid_count" else None)
+            pts.append({
+                "label": r.get("short_date") or block_explorer.format_short_sb_date(r.get("date"), r.get("ts", 0), r["height"]),
+                "full_label": f"SB #{r['height']:,}  ({r.get('date') or '-'})",
+                "value": float(v),
+                "delta": d_val,
+            })
+        self._hist_chart_points = pts
+        self._hist_chart_trend = block_explorer.compute_linear_trend(
+            [p["value"] for p in pts], step_unit="SB", unit_label=munit
+        )
+        tdir = self._hist_chart_trend.get("direction", "flat")
+        css = "status-ok" if tdir == "rising" else ("status-err" if tdir == "falling" else "muted")
+        if not pts and mkey == "user_share_at_current_rac":
+            self._set_hist_trend_label("Not currently crunching this project — pick another metric to chart.", "muted")
+        else:
+            self._set_hist_trend_label(f"{mlbl} ({len(pts)} SBs)  •  {self._hist_chart_trend.get('summary', '')}", css)
+        self.proj_hist_canvas.queue_draw()
+
+    def _draw_hist_chart(self, cr, w, h, hx, hy):
+        idx = int(self.dd_hist_metric.get_selected())
+        if not (0 <= idx < len(self._hist_metric_specs)):
+            idx = 0
+        mkey, mlbl, munit, rgb = self._hist_metric_specs[idx]
+        refs = None
+        u_rac = float((self._project or {}).get("user_rac") or 0.0)
+        if mkey == "avg_rac" and u_rac > 0:
+            refs = [(u_rac, f"Your current RAC ({u_rac:,.0f})", (0.0, 0.90, 0.95))]
+        _draw_trend_line_chart(
+            cr,
+            w,
+            h,
+            hx,
+            hy,
+            self._hist_chart_points,
+            self._hist_chart_trend,
+            value_label=mlbl,
+            unit=munit,
+            line_rgb=rgb,
+            ref_lines=refs,
+        )
+
+    def _render_hist_table(self, data):
+        rows = data.get("history") or []
+        cols = [
+            ("HEIGHT", 1.0, 96, False),
+            ("DATE (UTC)", 0.0, 156, True),
+            ("CPIDS (Δ)", 1.0, 96, False),
+            ("AVG RAC", 1.0, 102, False),
+            ("TOTAL RAC", 1.0, 118, False),
+            ("RAC/1MAG", 1.0, 96, False),
+        ]
+        sgs = [Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for _ in cols]
+        clear_box(self.proj_hist_hdr)
+        for i, (t, xa, mw, hexp) in enumerate(cols):
+            l = _make_lbl(t, xalign=xa, css="muted", min_width=mw, hexpand=hexp)
+            sgs[i].add_widget(l)
+            self.proj_hist_hdr.append(l)
+
+        clear_box(self.proj_hist_rows)
+        if not rows:
+            self.proj_hist_rows.append(_make_lbl("No on-chain superblock contract history found for this project.", css="muted"))
+            return
+        for idx, r in enumerate(rows):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row.add_css_class("table-row")
+            if idx % 2 == 1:
+                row.add_css_class("table-row-alt")
+            dc = r.get("delta_cpids")
+            dc_s, dc_css = _fmt_delta(dc, False)
+            cp_txt = f"{r['cpid_count']:,} ({dc_s})" if dc is not None else (f"{r['cpid_count']:,}" if r["cpid_count"] else "-")
+            cells = [
+                (f"#{r['height']:,}", ("accent", "mono")),
+                (r.get("date") or "-", "mono"),
+                (cp_txt, (dc_css if dc else "mono", "mono")),
+                (f"{r['avg_rac']:,.0f}" if r["avg_rac"] else "-", "mono"),
+                (f"{r['total_rac']:,.0f}" if r["total_rac"] else "-", "mono"),
+                (f"{r['rac_per_1_mag']:,.0f}" if r["rac_per_1_mag"] else "-", ("status-ok", "mono")),
+            ]
+            for c_i, (txt, css) in enumerate(cells):
+                _t, xa, mw, hexp = cols[c_i]
+                l = _make_lbl(txt, xalign=xa, css=css, ellipsize=hexp, hexpand=hexp, min_width=mw)
+                sgs[c_i].add_widget(l)
+                row.append(l)
+            self.proj_hist_rows.append(row)
+
+
 class SuperblockAnalysisDialog(Gtk.Window):
     """Superblock health, historical intervals, any-2 diff, scraper convergence & project averages."""
 
@@ -1491,7 +2086,25 @@ class SuperblockAnalysisDialog(Gtk.Window):
         self.lbl_proj_tab = Gtk.Label(label="Projects & Contract")
         self.nb.append_page(proj_wrap, self.lbl_proj_tab)
 
-        # Tab 4: Raw JSON
+        # Tab 4: Network CPID Leaderboard
+        lb_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(lb_wrap, f"set_margin_{m}")(8)
+        self.lb_rank_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.lb_rank_card.add_css_class("card-box")
+        lb_wrap.append(self.lb_rank_card)
+        self.lb_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lb_hdr.add_css_class("table-header-row")
+        lb_wrap.append(self.lb_hdr)
+        lb_wrap.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        sc_lb = Gtk.ScrolledWindow(vexpand=True)
+        self.lb_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        sc_lb.set_child(self.lb_rows)
+        lb_wrap.append(sc_lb)
+        self.lbl_lb_tab = Gtk.Label(label="🏆 Leaderboard")
+        self.nb.append_page(lb_wrap, self.lbl_lb_tab)
+
+        # Tab 5: Raw JSON
         sc_raw = Gtk.ScrolledWindow(vexpand=True)
         self.tv_raw = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
         self.tv_raw.add_css_class("log-view")
@@ -1583,6 +2196,7 @@ class SuperblockAnalysisDialog(Gtk.Window):
         self._render_overview(data)
         self._render_history(data)
         self._render_projects(data)
+        self._render_leaderboard(data)
         self._raw_json_text = json.dumps(data.get("raw") or {}, indent=2, default=str)
         self.tv_raw.get_buffer().set_text(self._raw_json_text)
         return False
@@ -1651,6 +2265,19 @@ class SuperblockAnalysisDialog(Gtk.Window):
             ("Active Beacons (Latest / Window Δ)", f"{int(latest.get('active_beacons') or 0):,}  ({b_d_txt})", b_d_css if latest.get("active_beacons") else "muted"),
             ("Network Magnitude / Projects", f"{float(latest.get('total_magnitude') or 0.0):,.0f} total  •  {int(latest.get('total_projects') or 0)} projects", "mono"),
         ]
+        cmeta = data.get("contract_meta") or {}
+        if cmeta.get("beacon_participant_count") or cmeta.get("avg_mag"):
+            part_s = f"{int(cmeta.get('beacon_participant_count') or 0):,} earning CPIDs"
+            if cmeta.get("beacon_count"):
+                part_s += f" / {int(cmeta['beacon_count']):,} beacons"
+            if cmeta.get("avg_mag"):
+                part_s += f"  •  Avg Mag {float(cmeta['avg_mag']):.2f}"
+            if cmeta.get("size"):
+                part_s += f"  •  Contract {gridcoin_rpc.fmt_bytes(cmeta['size'])}"
+            rows1.append(("Contract Participants", part_s, "mono"))
+        if cmeta.get("superblock_valid") is not None:
+            sv = bool(cmeta["superblock_valid"])
+            rows1.append(("Contract Quorum Valid", "Valid (superblock_valid: true)" if sv else "INVALID (superblock_valid: false)", "status-ok" if sv else "status-err"))
         if latest.get("user_magnitude") is not None:
             rows1.append(("Your CPID Magnitude (Window Δ)", f"{latest['user_magnitude']:.2f}  ({m_d_txt})", m_d_css))
 
@@ -1775,7 +2402,7 @@ class SuperblockAnalysisDialog(Gtk.Window):
                 continue
             d_key = "delta_beacons" if key == "active_beacons" else ("delta_user_mag" if key == "user_magnitude" else None)
             pts.append({
-                "label": (r.get("date") or f"#{r['height']}")[5:10] if len(r.get("date") or "") >= 10 else f"#{r['height']}",
+                "label": block_explorer.format_short_sb_date(r.get("date"), r.get("ts", 0), r["height"]),
                 "full_label": f"SB #{r['height']:,}  ({r.get('date') or '-'})",
                 "value": float(raw_v),
                 "delta": r.get(d_key) if d_key else None,
@@ -1907,19 +2534,38 @@ class SuperblockAnalysisDialog(Gtk.Window):
             row.append(btn_i)
             self.hist_rows.append(row)
 
+    def _open_project_inspector(self, proj_row, mag_unit):
+        ProjectInspectorDialog(
+            self,
+            self._node_cfg,
+            project_row=proj_row,
+            magnitude_unit=mag_unit,
+            is_testnet=self._is_testnet,
+        ).present()
+
+    def _open_cpid_direct(self, cpid_str):
+        CpidInspectorDialog(
+            self,
+            self._node_cfg,
+            initial_cpid=cpid_str,
+            is_testnet=self._is_testnet,
+            on_inspect_block_query=self._on_inspect_query,
+        ).present()
+
     def _render_projects(self, data):
         projs = data.get("projects") or []
+        mag_unit = float(data.get("magnitude_unit") or 0.25)
         self.lbl_proj_tab.set_text(f"Projects & Contract ({len(projs)})")
 
         cols = [
-            ("PROJECT", 0.0, 175, True),
+            ("PROJECT", 0.0, 165, True),
             ("STATUS", 0.0, 118, False),
-            ("AVG RAC", 1.0, 104, False),
-            ("TOTAL RAC", 1.0, 118, False),
-            ("CPIDS", 1.0, 64, False),
-            ("YOUR RAC", 1.0, 100, False),
-            ("YOUR MAG", 1.0, 82, False),
-            ("SHARE", 1.0, 68, False),
+            ("CPIDS", 1.0, 56, False),
+            ("AVG RAC", 1.0, 94, False),
+            ("TOTAL RAC", 1.0, 112, False),
+            ("RAC/1MAG", 1.0, 94, False),
+            ("YOUR MAG", 1.0, 76, False),
+            ("SHARE", 1.0, 62, False),
         ]
         sgs = [Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for _ in cols]
         clear_box(self.proj_hdr)
@@ -1927,6 +2573,9 @@ class SuperblockAnalysisDialog(Gtk.Window):
             l = _make_lbl(t, xalign=xa, css="muted", min_width=mw, hexpand=hexp)
             sgs[i].add_widget(l)
             self.proj_hdr.append(l)
+        sp = Gtk.Label(label="")
+        sp.set_size_request(34, -1)
+        self.proj_hdr.append(sp)
 
         clear_box(self.proj_rows)
         if not projs:
@@ -1943,25 +2592,114 @@ class SuperblockAnalysisDialog(Gtk.Window):
             st_low = st.lower()
             st_css = "status-warn" if "grey" in st_low else ("status-err" if ("remov" in st_low or "exclud" in st_low) else "status-ok")
             um = float(p.get("user_mag") or 0.0)
-            ur = float(p.get("user_rac") or 0.0)
             ar = float(p.get("avg_rac") or 0.0)
             tr = float(p.get("total_rac") or 0.0)
             cp = int(p.get("cpid_count") or 0)
+            r1m = float(p.get("rac_per_1_mag") or 0.0)
             sh = float(p.get("user_share_pct") or 0.0)
+            dname = p.get("display_name") or p["name"]
+            tip = f"{dname} ({p['name']})" + (f"\n{p['display_url']}" if p.get("display_url") else "")
 
             cells = [
-                (p["name"], "accent" if um > 0 else None),
-                (st, st_css),
-                (f"{ar:,.1f}" if ar > 0 else "-", "mono" if ar > 0 else "muted"),
-                (f"{tr:,.0f}" if tr > 0 else "-", "mono" if tr > 0 else "muted"),
-                (f"{cp:,}" if cp > 0 else "-", "mono" if cp > 0 else "muted"),
-                (f"{ur:,.1f}" if ur > 0 else "-", ("status-ok", "mono") if ur > 0 else "muted"),
-                (f"{um:.2f}" if um > 0 else "-", ("accent", "mono") if um > 0 else "muted"),
-                (f"{sh:.1f}%" if sh > 0 else "-", "mono" if sh > 0 else "muted"),
+                (dname, "accent" if um > 0 else None, tip),
+                (st, st_css, p.get("whitelist_status") or st),
+                (f"{cp:,}" if cp > 0 else "-", "mono" if cp > 0 else "muted", None),
+                (f"{ar:,.0f}" if ar > 0 else "-", "mono" if ar > 0 else "muted", None),
+                (f"{tr:,.0f}" if tr > 0 else "-", "mono" if tr > 0 else "muted", None),
+                (f"{r1m:,.0f}" if r1m > 0 else "-", ("status-ok", "mono") if r1m > 0 else "muted", f"RAC needed for +1 Magnitude (pool {p.get('project_mag_pool', 0):,.1f})" if r1m > 0 else None),
+                (f"{um:.2f}" if um > 0 else "-", ("accent", "mono") if um > 0 else "muted", None),
+                (f"{sh:.1f}%" if sh > 0 else "-", "mono" if sh > 0 else "muted", None),
+            ]
+            for c_i, (txt, css, ctip) in enumerate(cells):
+                _t, xa, mw, hexp = cols[c_i]
+                l = _make_lbl(txt, xalign=xa, css=css, ellipsize=hexp, hexpand=hexp, min_width=mw, tooltip=ctip)
+                sgs[c_i].add_widget(l)
+                row.append(l)
+
+            btn_i = Gtk.Button(label="ℹ")
+            btn_i.add_css_class("mini-btn")
+            btn_i.set_tooltip_text(f"Open Project Explorer & What-If RAC Calculator for {dname}")
+            btn_i.connect("clicked", lambda _b, pr=p, mu=mag_unit: self._open_project_inspector(pr, mu))
+            row.append(btn_i)
+            self.proj_rows.append(row)
+
+    def _render_leaderboard(self, data):
+        lb = data.get("leaderboard") or {}
+        top = lb.get("top_cpids") or []
+        tot_p = int(lb.get("total_participants") or 0)
+        unit = "tGRC" if self._is_testnet else "GRC"
+        self.lbl_lb_tab.set_text(f"🏆 Leaderboard ({tot_p:,})" if tot_p else "🏆 Leaderboard")
+
+        clear_box(self.lb_rank_card)
+        self.lb_rank_card.append(_make_lbl("NETWORK RESEARCHER RANKING (currentcontractaverage)", css="section-title"))
+        if not lb.get("available"):
+            self.lb_rank_card.append(_make_lbl("Daemon did not include contract.magnitudes in currentcontractaverage.", css="muted"))
+        else:
+            avg_m = float(lb.get("avg_mag") or 0.0)
+            tot_m = float(lb.get("total_magnitude") or 0.0)
+            if lb.get("user_rank"):
+                ur = int(lb["user_rank"])
+                upct = float(lb.get("user_percentile") or 0.0)
+                umag = float(lb.get("user_mag") or 0.0)
+                vs_avg = lb.get("user_vs_avg_pct")
+                vs_s = f"  ({vs_avg:+.1f}% vs network avg {avg_m:.2f})" if vs_avg is not None else ""
+                rank_lbl = _make_lbl(
+                    f"★ Your Rank: #{ur:,} / {tot_p:,}  (Top {upct:.1f}%)  •  Mag {umag:.2f}{vs_s}",
+                    css=("accent", "mono"),
+                    selectable=True,
+                )
+                self.lb_rank_card.append(rank_lbl)
+            else:
+                self.lb_rank_card.append(_make_lbl(
+                    f"Active Earning Researchers: {tot_p:,}  •  Avg Magnitude: {avg_m:.2f}  •  Total Magnitude: {tot_m:,.0f}",
+                    css="mono",
+                ))
+
+        cols = [
+            ("RANK", 1.0, 62, False),
+            ("CPID", 0.0, 260, True),
+            ("MAGNITUDE", 1.0, 110, False),
+            ("NET SHARE", 1.0, 92, False),
+            (f"EST. {unit}/DAY", 1.0, 120, False),
+        ]
+        sgs = [Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for _ in cols]
+        clear_box(self.lb_hdr)
+        for i, (t, xa, mw, hexp) in enumerate(cols):
+            l = _make_lbl(t, xalign=xa, css="muted", min_width=mw, hexpand=hexp)
+            sgs[i].add_widget(l)
+            self.lb_hdr.append(l)
+        sp = Gtk.Label(label="")
+        sp.set_size_request(34, -1)
+        self.lb_hdr.append(sp)
+
+        clear_box(self.lb_rows)
+        if not top:
+            self.lb_rows.append(_make_lbl("No CPID leaderboard data available.", css="muted"))
+            return
+
+        for idx, item in enumerate(top):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row.add_css_class("table-row")
+            if idx % 2 == 1:
+                row.add_css_class("table-row-alt")
+            is_u = bool(item.get("is_user"))
+            cpid_disp = f"★ {item['cpid']} (YOU)" if is_u else item["cpid"]
+            cells = [
+                (f"#{item['rank']}", ("accent", "mono") if (is_u or item["rank"] <= 3) else "mono"),
+                (cpid_disp, ("accent", "mono") if is_u else "mono"),
+                (f"{item['magnitude']:,.2f}", ("accent", "mono") if is_u else "mono"),
+                (f"{item['share_pct']:.2f}%", "mono"),
+                (f"{item['est_daily_grc']:,.2f} {unit}", ("status-ok", "mono")),
             ]
             for c_i, (txt, css) in enumerate(cells):
                 _t, xa, mw, hexp = cols[c_i]
-                l = _make_lbl(txt, xalign=xa, css=css, ellipsize=hexp, hexpand=hexp, min_width=mw)
+                l = _make_lbl(txt, xalign=xa, css=css, ellipsize=hexp, hexpand=hexp, min_width=mw, selectable=(c_i == 1), tooltip=item["cpid"] if c_i == 1 else None)
                 sgs[c_i].add_widget(l)
                 row.append(l)
-            self.proj_rows.append(row)
+
+            btn_c = Gtk.Button(label="🔬")
+            btn_c.add_css_class("mini-btn")
+            btn_c.set_tooltip_text(f"Inspect CPID {item['cpid']}")
+            btn_c.connect("clicked", lambda _b, c=item["cpid"]: self._open_cpid_direct(c))
+            row.append(btn_c)
+            self.lb_rows.append(row)

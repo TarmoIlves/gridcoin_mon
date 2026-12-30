@@ -335,6 +335,212 @@ class TestBlockExplorer(unittest.TestCase):
         self.assertEqual(block_explorer.compute_linear_trend([])["count"], 0)
         self.assertEqual(block_explorer.compute_linear_trend([42.0])["count"], 1)
 
+    def test_real_nested_currentcontractaverage_projects_calculator_and_leaderboard(self):
+        # Exact real Gridcoin 5.4/5.5 nested `currentcontractaverage` schema
+        user_cpid = "deadbeef00112233445566778899aabb"
+        mags = {f"{i:032x}": float(1000 - i * 10) for i in range(1, 31)}
+        mags[user_cpid] = 855.0  # should rank near top (above 850, below 860)
+
+        contract_avg = {
+            "contract": {
+                "version": 3,
+                "magnitudes": mags,
+                "projects": {
+                    "Amicable_Numbers": {
+                        "average_rac": 250000.0,
+                        "rac": 150_000_000.0,
+                        "total_credit": 300_000_000_000.0,
+                    },
+                    "einstein@home": {
+                        "average_rac": 500000.0,
+                        "rac": 400_000_000.0,
+                        "total_credit": 400_000_000_000.0,
+                    },
+                    "rosetta@home": {
+                        "average_rac": 40000.0,
+                        "rac": 10_000_000.0,
+                        "total_credit": 50_000_000_000.0,
+                    },
+                },
+                "beacons": [],
+                "project_greylist_status": [
+                    {"project": "rosetta@home", "status": "Automatically Greylisted"},
+                ],
+                "project_all_cpid_total_credits": [
+                    {"project": "Amicable_Numbers", "all_cpid_total_credit": 1_000_000_000_000.0},
+                    {"project": "einstein@home", "all_cpid_total_credit": 2_000_000_000_000.0},
+                ],
+            },
+            "beacon_count": 1352,
+            "avg_mag": 96.4,
+            "beacon_participant_count": 31,
+            "superblock_valid": True,
+            "quorum_hash": "306bb0af8f4bd9e5217d6062837eac6bc3266926e4980f03039d775946197193",
+            "size": 21433,
+        }
+        pmap = {
+            "Amicable_Numbers": {
+                "display_name": "Amicable Numbers",
+                "display_url": "https://sech.me/boinc/Amicable/",
+                "stats_url": "https://sech.me/boinc/Amicable/stats/",
+                "gdpr_controls": False,
+                "requires_external_adapter": False,
+                "time": "2026-12-01 22:03:40 UTC",
+                "status": "Active by Greylist Override",
+            },
+            "einstein@home": {
+                "display_name": "einstein@home",
+                "display_url": "https://einstein.phys.uwm.edu/",
+                "stats_url": "https://einstein.phys.uwm.edu/stats/",
+                "gdpr_controls": True,
+                "requires_external_adapter": False,
+                "time": "2026-05-31 22:01:09 UTC",
+                "status": "Active by Greylist Override",
+            },
+        }
+        emag = [{"project": "Amicable_Numbers", "rac": 1_500_000.0, "magnitude": 575.0}]
+
+        res = block_explorer.analyze_superblocks(
+            [],
+            contract_avg=contract_avg,
+            explain_mag=emag,
+            projects_map=pmap,
+            cpid=user_cpid,
+            magnitude_unit=0.25,
+        )
+
+        # 2 active projects -> pool = 115000 / 2 = 57500 mag each; rosetta@home is Auto-Greylisted
+        self.assertEqual(res["active_project_count"], 2)
+        by_name = {p["name"]: p for p in res["projects"]}
+        am = by_name["Amicable_Numbers"]
+        self.assertEqual(am["display_name"], "Amicable Numbers")
+        self.assertEqual(am["cpid_count"], 600)
+        self.assertAlmostEqual(am["gridcoin_credit_share_pct"], 30.0, places=2)
+        self.assertAlmostEqual(am["project_mag_pool"], 57500.0, places=1)
+        self.assertAlmostEqual(am["rac_per_1_mag"], 150_000_000.0 / 57500.0, places=0)
+        self.assertAlmostEqual(am["rac_per_1_grc_day"], (150_000_000.0 / 57500.0) / 0.25, places=0)
+        self.assertAlmostEqual(am["user_rac_share_pct"], 1.0, places=3)
+        self.assertEqual(am["gdpr_controls"], False)
+        self.assertEqual(by_name["einstein@home"]["gdpr_controls"], True)
+        self.assertFalse(by_name["rosetta@home"]["is_active"])
+        self.assertEqual(by_name["rosetta@home"]["project_mag_pool"], 0.0)
+
+        # What-If RAC Calculator (replacing user's 1.5M RAC with 1.5M RAC gives 1% of 57500 = 575 mag)
+        est = block_explorer.estimate_project_rac_rewards(am, 1_500_000.0, magnitude_unit=0.25)
+        self.assertAlmostEqual(est["est_mag"], 575.0, places=2)
+        self.assertAlmostEqual(est["est_daily_grc"], 143.75, places=2)
+        self.assertAlmostEqual(est["est_monthly_grc"], 4312.5, places=1)
+        self.assertAlmostEqual(est["est_share_pct"], 1.0, places=3)
+
+        # Inactive/greylisted project yields 0 in calculator
+        est_g = block_explorer.estimate_project_rac_rewards(by_name["rosetta@home"], 500_000.0, magnitude_unit=0.25)
+        self.assertEqual(est_g["est_mag"], 0.0)
+        self.assertFalse(est_g["is_active"])
+
+        # Network Leaderboard + User Rank + Raw JSON Summarization (no 31-entry raw dump)
+        lb = res["leaderboard"]
+        self.assertTrue(lb["available"])
+        self.assertEqual(lb["total_participants"], 31)
+        self.assertEqual(lb["user_rank"], 15)  # 990..860 = 14 CPIDs above 855.0
+        self.assertEqual(lb["user_mag"], 855.0)
+        self.assertTrue(any(item["is_user"] and item["rank"] == 15 for item in lb["top_cpids"]))
+
+        raw_ca = res["raw"]["currentcontractaverage"]["contract"]
+        self.assertNotIn("magnitudes", raw_ca)
+        self.assertEqual(raw_ca["magnitudes_count"], 31)
+        self.assertEqual(len(raw_ca["top_15_magnitudes"]), 15)
+
+        # Demo mode live end-to-end check for fetch_project_detail + leaderboard
+        demo_data.enable_demo_mode()
+        cfg = demo_data.get_demo_config()
+        main_node = cfg["nodes"][0]
+        sb_demo, err = block_explorer.fetch_superblock_analysis(main_node, lookback=14)
+        self.assertEqual(err, "")
+        self.assertTrue(sb_demo["leaderboard"]["available"])
+        self.assertIsNotNone(sb_demo["leaderboard"]["user_rank"])
+        self.assertGreater(sb_demo["leaderboard"]["total_participants"], 50)
+
+        pdet, mu, perr = block_explorer.fetch_project_detail(main_node, "einstein@home")
+        self.assertEqual(perr, "")
+        self.assertGreater(mu, 0.0)
+        self.assertEqual(pdet["display_name"], "Einstein@Home")
+        self.assertGreater(pdet["cpid_count"], 100)
+        self.assertGreater(pdet["rac_per_1_mag"], 0.0)
+        self.assertGreater(pdet["gridcoin_credit_share_pct"], 0.0)
+
+    def test_onchain_project_history_14_30_60_90_and_trends(self):
+        # Pure synthetic test matching real Gridcoin 5.4/5.5 `superblocks [N, True]` (`contract_contents` + MM-DD-YYYY date)
+        sbs = [
+            {
+                "height": "4176498",
+                "date": "12-30-2026 12:42:40",
+                "total_projects": 10,
+                "contract_contents": {
+                    "projects": {
+                        "einstein@home": {"average_rac": 600000.0, "rac": 600_000_000.0, "total_credit": 400e9},
+                    }
+                },
+            },
+            {
+                "height": "4175538",
+                "date": "12-29-2026 12:42:40",
+                "total_projects": 10,
+                "contract_contents": {
+                    "projects": {
+                        "einstein@home": {"average_rac": 550000.0, "rac": 550_000_000.0, "total_credit": 399e9},
+                    }
+                },
+            },
+            {
+                "height": "4174578",
+                "date": "12-28-2026 12:42:40",
+                "total_projects": 10,
+                "contract_contents": {
+                    "projects": {
+                        "einstein@home": {"average_rac": 500000.0, "rac": 500_000_000.0, "total_credit": 398e9},
+                    }
+                },
+            },
+        ]
+        hist = block_explorer.analyze_project_history(sbs, "Einstein@Home", user_rac=6_000_000.0)
+        self.assertEqual(hist["count"], 3)
+        self.assertEqual(hist["history"][0]["height"], 4176498)
+        self.assertEqual(hist["history"][0]["short_date"], "12-30")
+        self.assertEqual(hist["history"][0]["cpid_count"], 1000)
+        self.assertAlmostEqual(hist["history"][0]["rac_per_1_mag"], 600_000_000.0 / 11500.0, places=0)
+        self.assertAlmostEqual(hist["history"][0]["user_share_at_current_rac"], 1.0, places=2)
+        self.assertAlmostEqual(hist["history"][0]["delta_total_rac"], 50_000_000.0, places=1)
+        self.assertEqual(hist["trends"]["total_rac"]["direction"], "rising")
+
+        # Demo mode end-to-end across 14 / 30 / 60 / 90 superblock windows
+        demo_data.enable_demo_mode()
+        cfg = demo_data.get_demo_config()
+        main_node = cfg["nodes"][0]
+        for lb in block_explorer.SB_LOOKBACK_CHOICES:
+            h_demo, err = block_explorer.fetch_project_history(main_node, "einstein@home", lookback=lb, user_rac=142200.0)
+            self.assertEqual(err, "")
+            self.assertEqual(h_demo["count"], lb)
+            self.assertGreater(h_demo["history"][0]["total_rac"], 0.0)
+            self.assertGreater(h_demo["history"][0]["cpid_count"], 0)
+            self.assertGreater(h_demo["history"][0]["rac_per_1_mag"], 0.0)
+            self.assertIsNotNone(h_demo["history"][0]["user_share_at_current_rac"])
+
+        # Verify TUI Braille chart imports and zoomed area rendering work cleanly
+        from cli.terminal_charts import render_area_chart, supports_braille, supports_truecolor
+        self.assertIsInstance(supports_braille(), bool)
+        self.assertIsInstance(supports_truecolor(), bool)
+        lines = render_area_chart(
+            [100.0, 102.5, 104.0, 106.5],
+            ["12-27", "12-28", "12-29", "12-30"],
+            width=72,
+            height=10,
+            gradient="cyan",
+            use_braille=True,
+            truecolor=True,
+            zoom_y=True,
+        )
+        self.assertEqual(len(lines), 10)
+
 
 if __name__ == "__main__":
     unittest.main()

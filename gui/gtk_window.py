@@ -927,16 +927,19 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         DetailInspectorDialog(self, f"Peer {p.get('addr', '')}", pairs, p.get("raw", p)).present()
 
     def _inspect_project(self, proj):
-        pairs = [
-            ("Project", proj.get("display_name") or proj.get("name")),
-            ("Short Name", proj.get("name", "")),
-            ("Status", proj.get("status", "")),
-            ("Your RAC", f"{float(proj.get('rac') or 0.0):,.2f}"),
-            ("Your Magnitude", f"{float(proj.get('magnitude') or 0.0):.2f}"),
-            ("Magnitude Share", f"{float(proj.get('share_pct') or 0.0):.2f}%"),
-            ("URL", proj.get("url") or "-"),
-        ]
-        DetailInspectorDialog(self, f"Project — {proj.get('display_name', '')}", pairs, proj.get("raw", proj)).present()
+        from gui.gtk_block_explorer import ProjectInspectorDialog
+
+        node, _ = self._active_node()
+        is_test = bool((self._last_summary or {}).get("is_testnet")) or node.get("network") == "testnet"
+        mag_u = float((self._last_summary or {}).get("magnitude_unit") or 0.25)
+        pname = proj.get("name") or proj.get("display_name") or ""
+        ProjectInspectorDialog(
+            self,
+            node,
+            project_name=pname,
+            magnitude_unit=mag_u,
+            is_testnet=is_test,
+        ).present()
 
     def _inspect_poll(self, poll):
         pairs = [

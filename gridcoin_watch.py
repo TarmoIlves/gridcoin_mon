@@ -23,6 +23,7 @@ from cli.terminal_dialogs import (
     prompt_mrc_claim,
     prompt_peer_action,
     prompt_poll_vote,
+    prompt_project_inspector,
     prompt_receive_addresses,
     prompt_rpc_console,
     prompt_send_grc,
@@ -416,6 +417,18 @@ def main():
                             initial_block=it,
                             is_testnet=is_test,
                             summary=(snap or {}).get("summary", {}),
+                        )
+                        term.enter()
+                        last_frame = ""
+                        continue
+                    if tkey == "research":
+                        mag_u = float(((snap or {}).get("summary") or {}).get("magnitude_unit") or 0.25)
+                        term.leave()
+                        prompt_project_inspector(
+                            node,
+                            project_name=it.get("name") or it.get("display_name") or "",
+                            magnitude_unit=mag_u,
+                            is_testnet=is_test,
                         )
                         term.enter()
                         last_frame = ""

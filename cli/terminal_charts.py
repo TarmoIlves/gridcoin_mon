@@ -99,6 +99,11 @@ def is_linux_console():
     return (os.environ.get("TERM") or "").strip().lower() == "linux"
 
 
+def supports_braille():
+    """Return True when terminal supports 2x4 Unicode Braille plots (False on Linux tty1 console)."""
+    return not is_linux_console()
+
+
 def _fmt_axis_num(val):
     v = float(val or 0.0)
     av = abs(v)
@@ -305,6 +310,7 @@ def render_area_chart(
     use_braille=True,
     truecolor=True,
     unit_suffix="",
+    zoom_y=False,
 ):
     """Render a btop-style Y/X-axis filled area graph (Braille 2x4 or tty1 block fallback)."""
     plot_h = max(3, int(height) - 1)
@@ -323,9 +329,19 @@ def render_area_chart(
 
     hi = max(vals)
     lo = min(vals)
-    # Use slight headroom so peak doesn't slam flat against top border
-    max_y = hi * 1.08 if hi > 0 else 1.0
-    min_y = 0.0
+    if zoom_y and hi > 0:
+        span = hi - lo
+        if span < 1e-6:
+            pad = max(1.0, abs(hi) * 0.12)
+            min_y = max(0.0, lo - pad)
+            max_y = hi + pad
+        else:
+            min_y = max(0.0, lo - span * 0.15)
+            max_y = hi + span * 0.15
+    else:
+        # Use slight headroom so peak doesn't slam flat against top border
+        max_y = hi * 1.08 if hi > 0 else 1.0
+        min_y = 0.0
 
     if use_braille:
         cv = BrailleCanvas(plot_w, plot_h)
