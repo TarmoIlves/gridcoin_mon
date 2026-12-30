@@ -54,13 +54,21 @@ A fast, zero-pip-dependency **GTK 4 Desktop GUI** (`gridcoin-gtk`) and **interac
 | :---: | :---: |
 | ![Superblock Analysis](docs/superblock_analysis_gtk.png) | ![Universal Block Explorer](docs/block_explorer_gtk.png) |
 
-| `gridcoinresearch.conf` Editor & Live Addnode Checker | Live Color Theme Previews (Settings) |
+| MRC Fee & Wait-Savings Calculator (Works Locked!) | Network Beacons Explorer (`beaconreport`) |
 | :---: | :---: |
-| ![gridcoinresearch.conf Editor](docs/conf_addnodes_gtk.png) | ![Live Color Theme Previews](docs/theme_settings_gtk.png) |
+| ![MRC Fee & Wait-Savings Calculator](docs/mrc_calculator_gtk.png) | ![Network Beacons Explorer](docs/superblock_beacons_gtk.png) |
 
-| Multi-Node Fleet Overview (GTK 4) | Multi-Node Fleet Overview (Terminal TUI) |
+| On-Chain Protocol Directives (`listprotocolentries`) | `gridcoinresearch.conf` Editor & Live Addnode Checker |
 | :---: | :---: |
-| ![Multi-Node Fleet Overview GTK 4](docs/fleet_gtk.png) | ![Multi-Node Fleet Overview TUI](docs/fleet_watch.png) |
+| ![On-Chain Protocol Rules](docs/superblock_protocol_gtk.png) | ![gridcoinresearch.conf Editor](docs/conf_addnodes_gtk.png) |
+
+| Live Color Theme Previews (Settings) | Multi-Node Fleet Overview (GTK 4) |
+| :---: | :---: |
+| ![Live Color Theme Previews](docs/theme_settings_gtk.png) | ![Multi-Node Fleet Overview GTK 4](docs/fleet_gtk.png) |
+
+| Multi-Node Fleet Overview (Terminal TUI) | |
+| :---: | :---: |
+| ![Multi-Node Fleet Overview TUI](docs/fleet_watch.png) | |
 
 </details>
 
@@ -74,8 +82,8 @@ A fast, zero-pip-dependency **GTK 4 Desktop GUI** (`gridcoin-gtk`) and **interac
   - **Unified Launcher (`gridcoin-mon`):** Automatically opens GTK 4 on desktops and falls back to the Terminal TUI on headless/SSH sessions.
 - **Wallet, Staking & Coin Control:**
   - Unlock (`Staking Only` default or Full), Lock, Change Passphrase, Encrypt Wallet, Receive addresses with **pure-stdlib QR Code** (Cairo + Unicode `▀▄█`), Send GRC, **Send Many**, **UTXO Health / Consolidation / Coin Control**, Address Book (with one-click save from Transaction Inspector), Sign & Verify Message, Beacon Status (Formatted + Raw JSON) & Advertise, and server-side Backup.
-- **BOINC Research, MRC, Side-Staking & Polls:**
-  - Active whitelisted projects, RAC/Magnitude breakdown, superblock age, **Manual Reward Claim (MRC)**, **Side-Staking** inspector, active & finished **Polls** with cached vote results, **Vote** (`votebyid`), and **Create Poll** (`addpoll`).
+- **BOINC Research, MRC Fee Calculator, Side-Staking & Polls:**
+  - Active whitelisted projects, RAC/Magnitude breakdown, superblock age, **GridcoinStats-style Manual Reward Claim (MRC) Fee & Wait-Savings Calculator** (works 100% with a **locked** wallet — auto-fills live pending reward, magnitude & exact days since your last stake/MRC, shows fee %, 80% Foundation / 20% Staker split, net GRC received vs lost, and Now vs `+7d`/`+14d`/`+30d`/`+60d`/`+90d`/`+180d` wait-savings table before dry-run/submit), **Side-Staking** inspector, active & finished **Polls** with cached vote results, **Vote** (`votebyid`), and **Create Poll** (`addpoll`).
 - **100% On-Chain Statistics & Analytics Charts (`G` — Zero Local Database):**
   - **1: Earnings (PoS vs POR):** Enriches your stake blocks via `getblock` (`claim.block_subsidy` vs `claim.research_subsidy`) + `magnitude` projections (daily/monthly POR, lifetime paid).
   - **2: Staking Frequency:** Actual avg/median/min/max stake intervals vs daemon `expectedtime`.
@@ -88,9 +96,9 @@ A fast, zero-pip-dependency **GTK 4 Desktop GUI** (`gridcoin-gtk`) and **interac
 - **Full Mainnet + Testnet Side-by-Side Support:**
   - INI section-aware `gridcoinresearch.conf` (`[main]`/`[test]`) and shared `-datadir` + `testnet/` `.cookie`/`debug.log` discovery, prominent amber `TESTNET` badges, mandatory `ORG` + `CLIENT` columns in Testnet Recent Blocks, and safe detection of source-compiled dev builds.
 - **Backend Diagnostics (`i`, `>`, `h`/`#`, `Z` & `F`):**
-  - **Universal On-Chain Explorer (`h` / `#`):** O(1) lookup by block height, 64-char block hash or **TxID**, **32-char CPID Researcher Inspector** (`beaconstatus` + `explainmagnitude` with interactive Cairo **Donut Chart** + `14/30/60/90`-SB magnitude history table/chart with OLS linear regression trend + est. GRC/day), or **UTC Date binary search** (`YYYY-MM-DD [HH:MM]`), with `← Prev` / `Next →` / `◀ Prev SB` / `Next SB ▶` navigation, decoded block **transactions & Gridcoin contracts** (`getblock ..., true`, no `txindex=1` required), and direct `🧱 Inspect Block` jump from any confirmed transaction.
+  - **Universal On-Chain Explorer (`h` / `#`):** O(1) lookup by block height, 64-char block hash or **TxID**, **32-char CPID Researcher Inspector** (`beaconstatus` + `explainmagnitude` with interactive Cairo **Donut Chart**, one-click project drill-down & `14/30/60/90`-SB magnitude history table/chart with OLS linear regression trend + est. GRC/day), **Gridcoin Address → CPID resolution** (`beaconreport`), or **UTC Date binary search** (`YYYY-MM-DD [HH:MM]`), with `← Prev` / `Next →` / `◀ Prev SB` / `Next SB ▶` navigation, decoded block **transactions & Gridcoin contracts** (`getblock ..., true`, no `txindex=1` required, with one-click CPID inspect), and direct `🧱 Inspect Block` jump from any confirmed transaction.
   - **BOINC Project Explorer & On-Chain History (`Research → ℹ` or `Z → Projects`):** Whitelist metadata (GDPR controls, project website link), estimated active CPIDs, `RAC / +1 Mag`, `RAC / +1 GRC/day`, Gridcoin share of total project credit, interactive **"What-If" RAC Reward Calculator**, and a **100% on-chain `14/30/60/90`-SB Project History** chart + trend (`superblocks N true`).
-  - **Superblock Analysis, Scraper Convergence & CPID Leaderboard (`Z`):** Superblock health & overdue detection, configurable historical cadence (`14/30/60/90` SBs) with late-interval (>28h) flags, **Compare Any 2 Superblocks** diff, table ↔ chart + trend toggle, live `convergencereport` + `listmanifests` scraper addresses/timestamps/content hashes, `currentcontractaverage` project averages, and **Network CPID Leaderboard** (Top 50 researchers + your exact rank & percentile with one-click CPID inspect).
+  - **Superblock Analysis, Scraper Convergence, Beacons, Protocol Rules & CPID Leaderboard (`Z`):** Superblock health & overdue detection, configurable historical cadence (`14/30/60/90` SBs) with late-interval (>28h) flags, **Compare Any 2 Superblocks** diff, table ↔ chart + trend toggle, live `convergencereport` + `listmanifests` scraper addresses/timestamps/content hashes, sortable `currentcontractaverage` project averages, **Network CPID Leaderboard** (Top 50 researchers + your exact rank & percentile with one-click CPID inspect), searchable/filterable **Network Beacons Explorer** (`beaconreport`: All / Active / Pending / Expiring ≤30d), and **On-Chain Protocol Rules** (`listprotocolentries` with decoded rational fractions + opt-in bounded 7-day network MRC stats).
   - **Live Color Theme Previews (`s → Theme`):** Clickable Cairo theme preset cards (`Xed Cobalt`, `Dracula`, `Nord`, `Gruvbox Dark`, `Matrix`, `Custom`) with a real-time mini-dashboard preview in GTK 4 and 24-bit ANSI truecolor preview strips in TUI.
   - Daemon Info inspector (version, uptime, sync, superblock, optional `getclockstats` Network Time Quorum, official GitHub release Leisure/MANDATORY check), interactive **RPC Console** (redacting sensitive commands), **`gridcoinresearch.conf` Editor & Live Addnode Health Checker (`F`)** (curated `[main]`/`[test]` options with descriptions, lossless comment/section preservation, atomic `0600` + `.bak` save locally or over SSH, concurrent DNS + TCP P2P + live peer addnode reachability probe, one-click dead-node pruning, Paste & Test list import, and live `addnode` RPC apply), Peer Management (`addnode` / `disconnectnode` / `setban`), Graceful Daemon Stop (`W`), and live filterable **`debug.log`** viewer.
 - **Zero Third-Party `pip` Dependencies:** `core/` and `cli/` use Python 3.9+ standard library only; `gui/` uses system PyGObject GTK 4 only.

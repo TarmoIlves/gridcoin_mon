@@ -396,7 +396,7 @@ def _draw_trend_line_chart(
 class DecodedTxDialog(Gtk.Window):
     """Inspect a decoded Gridcoin transaction (inputs, outputs, Gridcoin contracts & Raw JSON)."""
 
-    def __init__(self, parent, tx_summary, is_testnet=False, on_open_block=None):
+    def __init__(self, parent, tx_summary, is_testnet=False, on_open_block=None, on_open_cpid=None):
         w, h = scale_dialog_size(parent, 820, 580)
         tid_s = tx_summary.get("txid_short") or str(tx_summary.get("txid") or "")[:16]
         super().__init__(
@@ -506,6 +506,12 @@ class DecodedTxDialog(Gtk.Window):
             btn_blk = Gtk.Button(label="🧱 Open Block")
             btn_blk.connect("clicked", lambda *_: (self.close(), on_open_block(bhash)))
             btn_row.append(btn_blk)
+        tx_cpids = block_explorer.extract_tx_cpids(tx_summary)
+        if tx_cpids and on_open_cpid:
+            btn_cp = Gtk.Button(label=f"🔬 Inspect CPID ({tx_cpids[0][:10]}…)")
+            btn_cp.set_tooltip_text(f"Open CPID Inspector for {tx_cpids[0]}")
+            btn_cp.connect("clicked", lambda *_, c=tx_cpids[0]: on_open_cpid(c))
+            btn_row.append(btn_cp)
         btn_row.append(Gtk.Box(hexpand=True))
         btn_copy = Gtk.Button(label="📋 Copy JSON")
         btn_copy.connect("clicked", lambda *_: _copy_clipboard(raw_text))
@@ -520,7 +526,7 @@ class DecodedTxDialog(Gtk.Window):
 class CpidInspectorDialog(Gtk.Window):
     """Inspect ANY 32-char Gridcoin researcher CPID (beacon, BOINC projects & magnitude history)."""
 
-    def __init__(self, parent, node_cfg, initial_cpid="", is_testnet=False, on_inspect_block_query=None):
+    def __init__(self, parent, node_cfg, initial_cpid="", is_testnet=False, on_inspect_block_query=None, resolved_from_address=""):
         w, h = scale_dialog_size(parent, 960, 660)
         super().__init__(
             title="CPID Researcher Inspector",
@@ -536,6 +542,7 @@ class CpidInspectorDialog(Gtk.Window):
         self._node_cfg = dict(node_cfg or {})
         self._is_testnet = bool(is_testnet)
         self._on_inspect_query = on_inspect_block_query
+        self._resolved_from_address = str(resolved_from_address or "").strip()
         self._lookback = 30
         self._cur_cpid = ""
         self._req_seq = 0
@@ -705,8 +712,9 @@ class CpidInspectorDialog(Gtk.Window):
         unit = "tGRC" if self._is_testnet else "GRC"
         self.set_title(f"CPID {data['cpid'][:12]}… — Mag {data['magnitude']:.2f}")
         b_st = data["beacon"]["status"]
+        addr_note = f"Resolved {self._resolved_from_address} → " if self._resolved_from_address else ""
         self._set_status(
-            f"CPID {data['cpid']}  •  Beacon: {b_st}  •  Mag: {data['magnitude']:.2f}  •  Est. {data['est_daily_grc']:,.2f} {unit}/day",
+            f"{addr_note}CPID {data['cpid']}  •  Beacon: {b_st}  •  Mag: {data['magnitude']:.2f}  •  Est. {data['est_daily_grc']:,.2f} {unit}/day",
             "status-ok" if "active" in b_st.lower() else "accent",
         )
         self._render_overview(data)
@@ -734,6 +742,13 @@ class CpidInspectorDialog(Gtk.Window):
             ("Window Min / Avg / Max", f"{data['mag_min']:.2f}  /  {data['mag_avg']:.2f}  /  {data['mag_max']:.2f}", "mono"),
             (f"Est. Research Earnings", f"{data['est_daily_grc']:,.2f} {unit}/day  •  {data['est_monthly_grc']:,.1f} {unit}/month  (unit {data['magnitude_unit']:.4f})", "status-ok"),
         ]
+        mrc_s = data.get("mrc_summary") if isinstance(data.get("mrc_summary"), dict) else None
+        if mrc_s and int(mrc_s.get("total_mrcs_paid") or 0) > 0:
+            rows.append((
+                "MRC Claim History",
+                f"{int(mrc_s['total_mrcs_paid']):,} paid  •  Net {float(mrc_s.get('total_net_paid') or 0.0):,.2f} {unit}  •  Avg Fee {float(mrc_s.get('avg_fee_pct') or 0.0):.1f}%",
+                "mono",
+            ))
         for idx, (k, v, css) in enumerate(rows):
             g1.attach(_make_lbl(f"{k}:", css="muted"), 0, idx, 1, 1)
             lv = Gtk.Label(label=str(v), xalign=0, selectable=True, wrap=True, hexpand=True)
@@ -770,7 +785,11 @@ class CpidInspectorDialog(Gtk.Window):
                 l = _make_lbl(t, xalign=xa, css="muted", min_width=mw, hexpand=hexp)
                 sgs[i].add_widget(l)
                 hdr.append(l)
+            sp_h = Gtk.Label(label="")
+            sp_h.set_size_request(34, -1)
+            hdr.append(sp_h)
             c2.append(hdr)
+            mag_u = float(data.get("magnitude_unit") or 0.25)
             for idx, p in enumerate(projs):
                 r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
                 r.add_css_class("table-row")
@@ -787,6 +806,16 @@ class CpidInspectorDialog(Gtk.Window):
                     l = _make_lbl(txt, xalign=xa, css=css, ellipsize=hexp, hexpand=hexp, min_width=mw)
                     sgs[ci].add_widget(l)
                     r.append(l)
+                btn_p = Gtk.Button(label="ℹ")
+                btn_p.add_css_class("mini-btn")
+                btn_p.set_tooltip_text(f"Open Project Explorer for {p['project']}")
+                btn_p.connect(
+                    "clicked",
+                    lambda _b, pn=p["project"], mu=mag_u: ProjectInspectorDialog(
+                        self, self._node_cfg, project_name=pn, magnitude_unit=mu, is_testnet=self._is_testnet
+                    ).present(),
+                )
+                r.append(btn_p)
                 c2.append(r)
         self.ov_box.append(c2)
 
@@ -938,7 +967,7 @@ class BlockExplorerDialog(Gtk.Window):
 
         self.e_query = Gtk.Entry(hexpand=True)
         self.e_query.set_valign(Gtk.Align.CENTER)
-        self.e_query.set_placeholder_text("Height, Hash/TxID, 32-char CPID, Date (YYYY-MM-DD), 'latest', or 'superblock'")
+        self.e_query.set_placeholder_text("Height, Hash/TxID, 32-char CPID, GRC Address, Date (YYYY-MM-DD), 'latest', or 'superblock'")
         self.e_query.connect("activate", lambda *_: self._load_query(self.e_query.get_text()))
 
         self.btn_go = Gtk.Button(label="🔍 Load")
@@ -962,7 +991,7 @@ class BlockExplorerDialog(Gtk.Window):
 
         # ---- Status strip (single-line ellipsized) ----
         status_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.lbl_status = Gtk.Label(label="Enter a block height, hash/TxID, CPID, or YYYY-MM-DD date.", xalign=0, hexpand=True)
+        self.lbl_status = Gtk.Label(label="Enter a block height, hash/TxID, CPID, GRC address, or YYYY-MM-DD date.", xalign=0, hexpand=True)
         self.lbl_status.set_ellipsize(Pango.EllipsizeMode.END)
         self.lbl_status.set_valign(Gtk.Align.CENTER)
         self.lbl_status.add_css_class("muted")
@@ -1150,7 +1179,11 @@ class BlockExplorerDialog(Gtk.Window):
         self._req_seq += 1
         seq = self._req_seq
         self._set_busy(True)
-        msg = f"Binary searching chain for {q} (UTC)..." if kind == "date" else f"Looking up '{q}'..."
+        msg = (
+            f"Binary searching chain for {q} (UTC)..."
+            if kind == "date"
+            else (f"Resolving Gridcoin address {q} via beaconreport..." if kind == "address" else f"Looking up '{q}'...")
+        )
         self._set_status(msg, "accent")
 
         def _worker():
@@ -1172,10 +1205,21 @@ class BlockExplorerDialog(Gtk.Window):
             self._set_status(f"Found transaction {payload.get('txid_short', '')} ({payload.get('kind', 'Tx')}).", "status-ok")
             if self._current_block:
                 self._update_nav_buttons()
-            DecodedTxDialog(self, payload, is_testnet=self._is_testnet, on_open_block=self._load_query).present()
+            DecodedTxDialog(
+                self,
+                payload,
+                is_testnet=self._is_testnet,
+                on_open_block=self._load_query,
+                on_open_cpid=self._open_cpid_dialog,
+            ).present()
             return False
         if rtype == "cpid":
-            self._open_cpid_dialog(payload.get("cpid", ""))
+            res_addr = str(payload.get("resolved_from_address") or "")
+            if res_addr:
+                self._set_status(f"Resolved {res_addr} → CPID {payload.get('cpid', '')}", "status-ok")
+            if self._current_block:
+                self._update_nav_buttons()
+            self._open_cpid_dialog(payload.get("cpid", ""), resolved_from_address=res_addr)
             return False
         self._render_block(payload)
         return False
@@ -1318,7 +1362,16 @@ class BlockExplorerDialog(Gtk.Window):
             btn_det = Gtk.Button(label="ℹ")
             btn_det.add_css_class("mini-btn")
             btn_det.set_tooltip_text("Inspect full decoded inputs, outputs & contracts")
-            btn_det.connect("clicked", lambda _b, t=tx: DecodedTxDialog(self, t, is_testnet=self._is_testnet, on_open_block=self._load_query).present())
+            btn_det.connect(
+                "clicked",
+                lambda _b, t=tx: DecodedTxDialog(
+                    self,
+                    t,
+                    is_testnet=self._is_testnet,
+                    on_open_block=self._load_query,
+                    on_open_cpid=self._open_cpid_dialog,
+                ).present(),
+            )
             btn_cp = Gtk.Button(label="📋")
             btn_cp.add_css_class("mini-btn")
             btn_cp.set_tooltip_text("Copy TxID")
@@ -1332,13 +1385,14 @@ class BlockExplorerDialog(Gtk.Window):
         if self._current_block:
             self._open_cpid_dialog(str(self._current_block.get("cpid") or ""))
 
-    def _open_cpid_dialog(self, cpid_str):
+    def _open_cpid_dialog(self, cpid_str, resolved_from_address=""):
         CpidInspectorDialog(
             self,
             self._node_cfg,
             initial_cpid=cpid_str,
             is_testnet=self._is_testnet,
             on_inspect_block_query=self._load_query,
+            resolved_from_address=resolved_from_address,
         ).present()
 
     def _copy_hash(self, *_):
@@ -1934,6 +1988,15 @@ class SuperblockAnalysisDialog(Gtk.Window):
         self._suppress_lb = False
         self._history_rows = []
         self._suppress_cmp = False
+        self._projects_cache = []
+        self._projects_mag_unit = 0.25
+        self._proj_sort_key = "user_mag"
+        self._proj_sort_asc = False
+        self._beacons_data = None
+        self._beacons_seq = 0
+        self._beacons_filter = "all"
+        self._proto_data = None
+        self._proto_seq = 0
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         for m in ("top", "bottom", "start", "end"):
@@ -1975,6 +2038,7 @@ class SuperblockAnalysisDialog(Gtk.Window):
 
         # ---- Main Notebook ----
         self.nb = Gtk.Notebook(vexpand=True)
+        self.nb.connect("switch-page", self._on_sb_tab_switched)
         root.append(self.nb)
 
         # Tab 1: Overview & Convergence
@@ -2096,7 +2160,84 @@ class SuperblockAnalysisDialog(Gtk.Window):
         self.lbl_lb_tab = Gtk.Label(label="🏆 Leaderboard")
         self.nb.append_page(lb_wrap, self.lbl_lb_tab)
 
-        # Tab 5: Raw JSON
+        # Tab 5: Network Beacons Explorer (`beaconreport`)
+        bcn_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(bcn_wrap, f"set_margin_{m}")(8)
+
+        bcn_ctrl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.e_bcn_search = Gtk.Entry(hexpand=True)
+        self.e_bcn_search.set_valign(Gtk.Align.CENTER)
+        self.e_bcn_search.set_placeholder_text("Filter by CPID or Gridcoin address (S… / R…)")
+        self.e_bcn_search.connect("changed", lambda *_: self._render_beacons_table())
+        bcn_ctrl.append(self.e_bcn_search)
+
+        bgrp = None
+        for fkey, flbl in (("all", "All"), ("active", "Active"), ("pending", "Pending"), ("expiring", "Expiring ≤30d")):
+            tb_f = Gtk.ToggleButton(label=flbl)
+            tb_f.set_valign(Gtk.Align.CENTER)
+            tb_f.set_active(fkey == "all")
+            if bgrp is None:
+                bgrp = tb_f
+            else:
+                tb_f.set_group(bgrp)
+            tb_f.connect("toggled", self._on_beacon_filter_toggled, fkey)
+            bcn_ctrl.append(tb_f)
+
+        btn_bcn_ref = Gtk.Button(label="↻")
+        btn_bcn_ref.set_valign(Gtk.Align.CENTER)
+        btn_bcn_ref.set_tooltip_text("Reload beaconreport")
+        btn_bcn_ref.connect("clicked", lambda *_: self._load_beacons_async(force=True))
+        bcn_ctrl.append(btn_bcn_ref)
+        bcn_wrap.append(bcn_ctrl)
+
+        self.lbl_bcn_summary = Gtk.Label(label="Select Beacons tab to load live network beacons (`beaconreport`).", xalign=0, hexpand=True)
+        self.lbl_bcn_summary.set_ellipsize(Pango.EllipsizeMode.END)
+        self.lbl_bcn_summary.set_valign(Gtk.Align.CENTER)
+        self.lbl_bcn_summary.add_css_class("muted")
+        bcn_wrap.append(self.lbl_bcn_summary)
+
+        self.bcn_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.bcn_hdr.add_css_class("table-header-row")
+        bcn_wrap.append(self.bcn_hdr)
+        bcn_wrap.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        sc_bcn = Gtk.ScrolledWindow(vexpand=True)
+        self.bcn_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        sc_bcn.set_child(self.bcn_rows)
+        bcn_wrap.append(sc_bcn)
+        self.lbl_bcn_tab = Gtk.Label(label="📡 Beacons")
+        self.nb.append_page(bcn_wrap, self.lbl_bcn_tab)
+
+        # Tab 6: On-Chain Protocol Rules & Network MRC Economics
+        proto_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(proto_wrap, f"set_margin_{m}")(8)
+
+        proto_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lbl_proto_status = Gtk.Label(label="Select Protocol tab to load on-chain rules (`listprotocolentries`) & MRC stats.", xalign=0, hexpand=True)
+        self.lbl_proto_status.set_ellipsize(Pango.EllipsizeMode.END)
+        self.lbl_proto_status.set_valign(Gtk.Align.CENTER)
+        self.lbl_proto_status.add_css_class("muted")
+        btn_open_mrc = Gtk.Button(label="⚡ MRC Calculator")
+        btn_open_mrc.add_css_class("mini-btn")
+        btn_open_mrc.set_valign(Gtk.Align.CENTER)
+        btn_open_mrc.connect("clicked", self._open_mrc_dialog)
+        btn_proto_ref = Gtk.Button(label="↻")
+        btn_proto_ref.set_valign(Gtk.Align.CENTER)
+        btn_proto_ref.set_tooltip_text("Reload protocol rules & MRC stats")
+        btn_proto_ref.connect("clicked", lambda *_: self._load_protocol_async(force=True))
+        for w_p in (self.lbl_proto_status, btn_open_mrc, btn_proto_ref):
+            proto_bar.append(w_p)
+        proto_wrap.append(proto_bar)
+
+        sc_proto = Gtk.ScrolledWindow(vexpand=True)
+        self.proto_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        sc_proto.set_child(self.proto_box)
+        proto_wrap.append(sc_proto)
+        self.lbl_proto_tab = Gtk.Label(label="⚖ Protocol & MRC")
+        self.nb.append_page(proto_wrap, self.lbl_proto_tab)
+
+        # Tab 7: Raw JSON
         sc_raw = Gtk.ScrolledWindow(vexpand=True)
         self.tv_raw = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
         self.tv_raw.add_css_class("log-view")
@@ -2547,24 +2688,45 @@ class SuperblockAnalysisDialog(Gtk.Window):
     def _render_projects(self, data):
         projs = data.get("projects") or []
         mag_unit = float(data.get("magnitude_unit") or 0.25)
+        self._projects_cache = list(projs)
+        self._projects_mag_unit = mag_unit
         self.lbl_proj_tab.set_text(f"Projects & Contract ({len(projs)})")
+        self._render_projects_sorted()
+
+    def _on_proj_sort_clicked(self, sort_key):
+        if self._proj_sort_key == sort_key:
+            self._proj_sort_asc = not self._proj_sort_asc
+        else:
+            self._proj_sort_key = sort_key
+            self._proj_sort_asc = sort_key in ("name", "status")
+        self._render_projects_sorted()
+
+    def _render_projects_sorted(self):
+        projs = block_explorer.sort_projects(self._projects_cache, self._proj_sort_key, ascending=self._proj_sort_asc)
+        mag_unit = self._projects_mag_unit
 
         cols = [
-            ("PROJECT", 0.0, 165, True),
-            ("STATUS", 0.0, 118, False),
-            ("CPIDS", 1.0, 56, False),
-            ("AVG RAC", 1.0, 94, False),
-            ("TOTAL RAC", 1.0, 112, False),
-            ("RAC/1MAG", 1.0, 94, False),
-            ("YOUR MAG", 1.0, 76, False),
-            ("SHARE", 1.0, 62, False),
+            ("PROJECT", "name", 0.0, 165, True),
+            ("STATUS", "status", 0.0, 118, False),
+            ("CPIDS", "cpid_count", 1.0, 56, False),
+            ("AVG RAC", "avg_rac", 1.0, 94, False),
+            ("TOTAL RAC", "total_rac", 1.0, 112, False),
+            ("RAC/1MAG", "rac_per_1_mag", 1.0, 94, False),
+            ("YOUR MAG", "user_mag", 1.0, 76, False),
+            ("SHARE", "user_share_pct", 1.0, 62, False),
         ]
         sgs = [Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for _ in cols]
         clear_box(self.proj_hdr)
-        for i, (t, xa, mw, hexp) in enumerate(cols):
-            l = _make_lbl(t, xalign=xa, css="muted", min_width=mw, hexpand=hexp)
-            sgs[i].add_widget(l)
-            self.proj_hdr.append(l)
+        for i, (t, skey, xa, mw, hexp) in enumerate(cols):
+            arrow = (" ▲" if self._proj_sort_asc else " ▼") if self._proj_sort_key == skey else ""
+            btn_h = Gtk.Button(label=f"{t}{arrow}", hexpand=hexp)
+            btn_h.add_css_class("flat")
+            btn_h.add_css_class("mini-btn")
+            btn_h.set_size_request(mw, -1)
+            btn_h.set_tooltip_text(f"Sort by {t}")
+            btn_h.connect("clicked", lambda _b, k=skey: self._on_proj_sort_clicked(k))
+            sgs[i].add_widget(btn_h)
+            self.proj_hdr.append(btn_h)
         sp = Gtk.Label(label="")
         sp.set_size_request(34, -1)
         self.proj_hdr.append(sp)
@@ -2603,7 +2765,7 @@ class SuperblockAnalysisDialog(Gtk.Window):
                 (f"{sh:.1f}%" if sh > 0 else "-", "mono" if sh > 0 else "muted", None),
             ]
             for c_i, (txt, css, ctip) in enumerate(cells):
-                _t, xa, mw, hexp = cols[c_i]
+                _t, _sk, xa, mw, hexp = cols[c_i]
                 l = _make_lbl(txt, xalign=xa, css=css, ellipsize=hexp, hexpand=hexp, min_width=mw, tooltip=ctip)
                 sgs[c_i].add_widget(l)
                 row.append(l)
@@ -2695,3 +2857,262 @@ class SuperblockAnalysisDialog(Gtk.Window):
             btn_c.connect("clicked", lambda _b, c=item["cpid"]: self._open_cpid_direct(c))
             row.append(btn_c)
             self.lb_rows.append(row)
+
+    # ---- Lazy-loaded Tab 5 (Beacons) & Tab 6 (Protocol Rules & Network MRC) ----
+
+    def _on_sb_tab_switched(self, _nb, _page, page_num):
+        if page_num == 4:
+            self._load_beacons_async(force=False)
+        elif page_num == 5:
+            self._load_protocol_async(force=False)
+
+    def _on_beacon_filter_toggled(self, btn, fkey):
+        if not btn.get_active() or fkey == self._beacons_filter:
+            return
+        self._beacons_filter = fkey
+        self._render_beacons_table()
+
+    def _load_beacons_async(self, force=False):
+        if not force and self._beacons_data is not None:
+            return
+        self._beacons_seq += 1
+        seq = self._beacons_seq
+        self.lbl_bcn_summary.set_text("Loading network beacons (`beaconreport`)...")
+
+        def _worker():
+            data, err = block_explorer.fetch_beacons_report(self._node_cfg, timeout=16.0)
+            GLib.idle_add(self._on_beacons_loaded, seq, data, err)
+
+        threading.Thread(target=_worker, name="gridcoin-beacons-report", daemon=True).start()
+
+    def _on_beacons_loaded(self, seq, data, err):
+        if seq != self._beacons_seq:
+            return False
+        if err or not data:
+            self.lbl_bcn_summary.set_text(f"beaconreport unavailable: {err or 'No data'}")
+            return False
+        self._beacons_data = data
+        self.lbl_bcn_tab.set_text(f"📡 Beacons ({data['total']:,})")
+        self._render_beacons_table()
+        return False
+
+    def _render_beacons_table(self):
+        data = self._beacons_data
+        if not data:
+            return
+        q = self.e_bcn_search.get_text().strip().lower()
+        fk = self._beacons_filter
+        matched = []
+        for b in (data.get("beacons") or []):
+            if fk == "active" and not b["is_active"]:
+                continue
+            if fk == "pending" and not b["is_pending"]:
+                continue
+            if fk == "expiring" and not b["expiring_soon"]:
+                continue
+            if q and (q not in b["cpid"].lower()) and (q not in b["address"].lower()):
+                continue
+            matched.append(b)
+
+        sum_txt = (
+            f"Total: {data['total']:,}  •  Active: {data['active']:,}  •  Pending: {data['pending']:,}  •  "
+            f"Expiring ≤30d: {data['expiring_30d']:,}  •  Recent 30d: {data['recent_30d']:,}  •  Showing {min(200, len(matched))}/{len(matched):,}"
+        )
+        self.lbl_bcn_summary.set_text(sum_txt)
+        self.lbl_bcn_summary.set_tooltip_text(sum_txt)
+
+        cols = [
+            ("CPID", 0.0, 238, False),
+            ("ADDRESS", 0.0, 240, True),
+            ("STATUS", 0.0, 92, False),
+            ("REGISTERED (UTC)", 0.0, 148, False),
+            ("AGE", 1.0, 74, False),
+        ]
+        sgs = [Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for _ in cols]
+        clear_box(self.bcn_hdr)
+        for i, (t, xa, mw, hexp) in enumerate(cols):
+            l = _make_lbl(t, xalign=xa, css="muted", min_width=mw, hexpand=hexp)
+            sgs[i].add_widget(l)
+            self.bcn_hdr.append(l)
+        sp = Gtk.Label(label="")
+        sp.set_size_request(70, -1)
+        self.bcn_hdr.append(sp)
+
+        clear_box(self.bcn_rows)
+        if not matched:
+            self.bcn_rows.append(_make_lbl("No beacons match the current filter.", css="muted"))
+            return
+
+        for idx, b in enumerate(matched[:200]):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row.add_css_class("table-row")
+            if idx % 2 == 1:
+                row.add_css_class("table-row-alt")
+
+            st_txt = b["status_text"]
+            if b["expiring_soon"]:
+                st_txt = f"Exp {b['days_left']:.0f}d"
+                st_css = "status-warn"
+            elif b["is_pending"]:
+                st_css = "accent"
+            elif b["is_active"]:
+                st_css = "status-ok"
+            else:
+                st_css = "muted"
+            age_s = f"{b['age_days']:,.0f}d" if b.get("age_days") is not None else "-"
+            cells = [
+                (b["cpid"], "mono"),
+                (b["address"], "mono"),
+                (st_txt, (st_css, "mono")),
+                (b["registered_utc"], "mono"),
+                (age_s, "mono"),
+            ]
+            for c_i, (txt, css) in enumerate(cells):
+                _t, xa, mw, hexp = cols[c_i]
+                l = _make_lbl(txt, xalign=xa, css=css, ellipsize=hexp, hexpand=hexp, min_width=mw, selectable=(c_i in (0, 1)), tooltip=txt if c_i in (0, 1) else None)
+                sgs[c_i].add_widget(l)
+                row.append(l)
+
+            btn_c = Gtk.Button(label="🔬")
+            btn_c.add_css_class("mini-btn")
+            btn_c.set_tooltip_text(f"Inspect CPID {b['cpid']}")
+            btn_c.connect("clicked", lambda _b, c=b["cpid"]: self._open_cpid_direct(c))
+            btn_cp = Gtk.Button(label="📋")
+            btn_cp.add_css_class("mini-btn")
+            btn_cp.set_tooltip_text("Copy GRC address")
+            btn_cp.connect("clicked", lambda _b, a=b["address"]: _copy_clipboard(a))
+            row.append(btn_c)
+            row.append(btn_cp)
+            self.bcn_rows.append(row)
+
+        if len(matched) > 200:
+            self.bcn_rows.append(_make_lbl(f"Showing first 200 of {len(matched):,} matching beacons — narrow your search filter to see more.", css="muted"))
+
+    def _open_mrc_dialog(self, *_):
+        from gui.gtk_ops_dialogs import MrcClaimDialog
+
+        MrcClaimDialog(self, self._node_cfg, summary=self._summary).present()
+
+    def _load_protocol_async(self, force=False):
+        if not force and self._proto_data is not None:
+            return
+        self._proto_seq += 1
+        seq = self._proto_seq
+        self.lbl_proto_status.set_text("Loading on-chain protocol directives (`listprotocolentries`) & network MRC stats...")
+
+        def _worker():
+            data, err = block_explorer.fetch_protocol_rules(self._node_cfg, timeout=14.0)
+            GLib.idle_add(self._on_protocol_loaded, seq, data, err)
+
+        threading.Thread(target=_worker, name="gridcoin-protocol-rules", daemon=True).start()
+
+    def _on_protocol_loaded(self, seq, data, err):
+        if seq != self._proto_seq:
+            return False
+        if err or not data:
+            self.lbl_proto_status.set_text(f"Protocol rules unavailable: {err or 'No data'}")
+            return False
+        self._proto_data = data
+        proto = data.get("protocol") or {}
+        unit = "tGRC" if self._is_testnet else "GRC"
+        self.lbl_proto_status.set_text(
+            f"Active Directives: {proto.get('active_count', 0)}  •  Mag Unit: {float(data.get('magnitude_unit') or 0.25):.5f} {unit}/Mag/day"
+        )
+        self._render_protocol_tab(data)
+        return False
+
+    def _load_recent_net_mrc_async(self, btn):
+        from core import node_ops
+
+        btn.set_sensitive(False)
+        btn.set_label("Loading 7d MRC stats…")
+
+        def _worker():
+            info, low_h, err = node_ops.fetch_recent_mrc_stats(self._node_cfg, cpid="*", lookback_days=7, timeout=20.0)
+            GLib.idle_add(self._on_recent_net_mrc_loaded, info, low_h, err)
+
+        threading.Thread(target=_worker, name="gridcoin-mrc-7d", daemon=True).start()
+
+    def _on_recent_net_mrc_loaded(self, info, low_h, err):
+        if not self._proto_data:
+            return False
+        self._proto_data["network_mrc"] = info
+        self._proto_data["network_mrc_low_height"] = low_h
+        self._proto_data["mrc_err"] = err or ""
+        self._render_protocol_tab(self._proto_data)
+        return False
+
+    def _render_protocol_tab(self, data):
+        clear_box(self.proto_box)
+        proto = data.get("protocol") or {}
+        net_mrc = data.get("network_mrc") or {}
+        unit = "tGRC" if self._is_testnet else "GRC"
+
+        # Card 1: On-Chain Protocol Governance Directives
+        c1 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        c1.add_css_class("card-box")
+        c1.append(_make_lbl(f"ON-CHAIN PROTOCOL DIRECTIVES (listprotocolentries — {proto.get('active_count', 0)} active)", css="section-title"))
+        entries = proto.get("entries") or []
+        if not entries:
+            c1.append(_make_lbl(data.get("protocol_err") or "No protocol entries returned by daemon.", css="muted"))
+        else:
+            for idx, e in enumerate(entries):
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+                card.add_css_class("table-row")
+                if idx % 2 == 1:
+                    card.add_css_class("table-row-alt")
+
+                top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                st_css = "muted" if e["is_deleted"] else "accent"
+                top.append(_make_lbl(e["key"], css=(st_css, "mono"), min_width=240, selectable=True))
+                top.append(_make_lbl(e["display_value"], css=("muted" if e["is_deleted"] else "status-ok", "mono"), hexpand=True, ellipsize=True, selectable=True, tooltip=e["raw_value"]))
+                top.append(_make_lbl(e["status"], css="muted" if e["is_deleted"] else "status-ok", min_width=64))
+                top.append(_make_lbl(e["time_utc"], css=("muted", "mono"), min_width=155))
+                if e.get("tx_hash"):
+                    btn_cp = Gtk.Button(label="📋")
+                    btn_cp.add_css_class("mini-btn")
+                    btn_cp.set_tooltip_text(f"Copy directive TxID: {e['tx_hash']}")
+                    btn_cp.connect("clicked", lambda _b, h=e["tx_hash"]: _copy_clipboard(h))
+                    top.append(btn_cp)
+                card.append(top)
+
+                desc_lbl = _make_lbl(e["description"], css="muted", ellipsize=True, hexpand=True, tooltip=e["description"])
+                card.append(desc_lbl)
+                c1.append(card)
+        self.proto_box.append(c1)
+
+        # Card 2: MRC Protocol Economics + Optional Bounded 7d Network MRC Stats
+        c2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        c2.add_css_class("card-box")
+        hdr2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        hdr2.append(_make_lbl("MRC PROTOCOL ECONOMICS", css="section-title", hexpand=True))
+        btn_7d = Gtk.Button(label="📊 Load Last 7d Network MRC Stats")
+        btn_7d.add_css_class("mini-btn")
+        btn_7d.set_tooltip_text("Runs bounded `getmrcinfo false '*' <tip-6720>` (avoids heavy full-chain V12 scan)")
+        btn_7d.connect("clicked", self._load_recent_net_mrc_async)
+        hdr2.append(btn_7d)
+        c2.append(hdr2)
+        g2 = Gtk.Grid(column_spacing=20, row_spacing=5)
+        mrc_rows = [
+            ("MRC Fee Protocol Rule", "Min interval: 14 days  •  Fee = 40% × (14 / days)  •  Split: 80% Foundation / 20% Staker", "accent"),
+            ("Fee Examples", "14d → 40.0%  •  28d → 20.0%  •  56d → 10.0%  •  90d → 6.2%  •  180d → 3.1%", "mono"),
+        ]
+        if net_mrc.get("available"):
+            lh = int(data.get("network_mrc_low_height") or 0)
+            win_s = f" (since block #{lh:,})" if lh > 0 else ""
+            mrc_rows.extend([
+                (f"MRCs Paid (7d{win_s})", f"{int(net_mrc.get('total_mrcs_paid') or 0):,}  ({int(net_mrc.get('total_mrcs_fee_boosted') or 0):,} fee-boosted)", "mono"),
+                ("Research Claimed (7d)", f"{float(net_mrc.get('total_research_rewards') or 0.0):,.2f} {unit}", "mono"),
+                ("Net Paid to Researchers", f"{float(net_mrc.get('total_net_paid') or 0.0):,.2f} {unit}", "status-ok"),
+                ("Foundation (80%) / Staker (20%)", f"{float(net_mrc.get('total_foundation_fees') or 0.0):,.2f} / {float(net_mrc.get('total_staker_fees') or 0.0):,.2f} {unit}", "status-warn"),
+                ("Average Effective MRC Fee", f"{float(net_mrc.get('avg_fee_pct') or 0.0):.2f}%  (Fee Boosts: {float(net_mrc.get('total_fee_boost') or 0.0):,.2f} {unit})", "accent"),
+            ])
+        elif data.get("mrc_err"):
+            mrc_rows.append(("7d Network MRC Stats", data["mrc_err"], "status-err"))
+        else:
+            mrc_rows.append(("7d Network MRC Stats", "On-demand only (click button above — avoids heavy full-chain V12 scan on daemon).", "muted"))
+        for idx, (k, v, css) in enumerate(mrc_rows):
+            g2.attach(_make_lbl(f"{k}:", css="muted"), 0, idx, 1, 1)
+            g2.attach(_make_lbl(v, css=(css, "mono") if css != "mono" else "mono", selectable=True, hexpand=True), 1, idx, 1, 1)
+        c2.append(g2)
+        self.proto_box.append(c2)

@@ -13,7 +13,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 from core import earnings, gridcoin_rpc, node_ops
 from gui.gtk_theme import clear_box, scale_dialog_size, style_dialog_window
@@ -131,12 +131,12 @@ class ExportTransactionsDialog(Gtk.Window):
 
 
 class MrcClaimDialog(Gtk.Window):
-    """Inspect `getmrcinfo`, preview dry-run, and submit confirmed `createmrcrequest`."""
+    """GridcoinStats-style MRC Fee/Loss/Wait-Savings Calculator + Dry-Run & Confirmed `createmrcrequest`."""
 
     def __init__(self, parent, node_cfg, summary=None, on_done=None):
-        w, h = scale_dialog_size(parent, 680, 520)
+        w, h = scale_dialog_size(parent, 1060, 760)
         is_test = bool((summary or {}).get("is_testnet")) or (node_cfg or {}).get("network") == "testnet"
-        title = "Manual Reward Claim (MRC) [TESTNET]" if is_test else "Manual Reward Claim (MRC)"
+        title = "Manual Reward Claim (MRC) & Fee Calculator [TESTNET]" if is_test else "Manual Reward Claim (MRC) & Fee Calculator"
         super().__init__(
             title=title,
             transient_for=parent,
@@ -153,42 +153,145 @@ class MrcClaimDialog(Gtk.Window):
         self._unit = "tGRC" if is_test else "GRC"
         self._on_done = on_done
         self._busy = False
+        self._live_dash = None
+        self._mag_unit = 0.25
+        self._suppress_calc = False
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         for m in ("top", "bottom", "start", "end"):
-            getattr(root, f"set_margin_{m}")(16)
+            getattr(root, f"set_margin_{m}")(14)
         self.set_child(root)
 
-        lbl_intro = Gtk.Label(
-            label=(
-                "Manual Reward Claim (MRC) lets solo BOINC crunchers claim pending research rewards "
-                "without waiting to stake a block (a small network/staker fee is deducted from the payout)."
-            ),
-            xalign=0,
-            wrap=True,
-        )
-        lbl_intro.add_css_class("muted")
-        root.append(lbl_intro)
-
-        self.lbl_summary = Gtk.Label(label="Loading MRC status (`getmrcinfo`)...", xalign=0, wrap=True)
+        self.lbl_summary = Gtk.Label(label="Loading live MRC statistics & pending research accrual...", xalign=0, hexpand=True)
+        self.lbl_summary.set_ellipsize(Pango.EllipsizeMode.END)
+        self.lbl_summary.set_valign(Gtk.Align.CENTER)
         self.lbl_summary.add_css_class("accent")
         root.append(self.lbl_summary)
 
-        sc = Gtk.ScrolledWindow(vexpand=True)
+        self.nb = Gtk.Notebook(vexpand=True)
+        root.append(self.nb)
+
+        # ---- Tab 1: Calculator & Wait-vs-Claim Table ----
+        sc_calc = Gtk.ScrolledWindow(vexpand=True)
+        calc_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(calc_box, f"set_margin_{m}")(10)
+
+        # Interactive Inputs Card (works 100% without unlocking the wallet!)
+        c_in = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        c_in.add_css_class("card-box")
+        c_in.append(self._make_sec("MRC CALCULATOR INPUTS (WORKS WITH LOCKED WALLET)"))
+
+        in_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.e_pend = Gtk.Entry(width_chars=10)
+        self.e_pend.set_valign(Gtk.Align.CENTER)
+        self.e_pend.set_placeholder_text("Pending GRC")
+        self.e_pend.connect("changed", lambda *_: self._recalc_ui())
+
+        self.e_days = Gtk.Entry(width_chars=6)
+        self.e_days.set_valign(Gtk.Align.CENTER)
+        self.e_days.set_placeholder_text("Days")
+        self.e_days.connect("changed", lambda *_: self._recalc_ui())
+
+        self.e_mag = Gtk.Entry(width_chars=7)
+        self.e_mag.set_valign(Gtk.Align.CENTER)
+        self.e_mag.set_placeholder_text("Mag")
+        self.e_mag.connect("changed", lambda *_: self._recalc_ui())
+
+        btn_reset = Gtk.Button(label="⚡ Fill Current State")
+        btn_reset.add_css_class("mini-btn")
+        btn_reset.set_valign(Gtk.Align.CENTER)
+        btn_reset.set_tooltip_text("Auto-fill Pending GRC, Days Since Last Stake/MRC & Magnitude from live node")
+        btn_reset.connect("clicked", lambda *_: self._apply_live_inputs())
+
+        for w_item in (
+            self._make_muted(f"Pending ({self._unit}):"),
+            self.e_pend,
+            self._make_muted("Days Since Last Claim:"),
+            self.e_days,
+            self._make_muted("Magnitude:"),
+            self.e_mag,
+            btn_reset,
+        ):
+            in_row.append(w_item)
+        c_in.append(in_row)
+
+        self.lbl_accrual_note = Gtk.Label(
+            label="Formula: Fee % = 40% × (14 / days) for ≥14 days (locked <14d)  •  Fee split: 80% Foundation / 20% Staker",
+            xalign=0,
+            hexpand=True,
+        )
+        self.lbl_accrual_note.set_ellipsize(Pango.EllipsizeMode.END)
+        self.lbl_accrual_note.add_css_class("muted")
+        c_in.append(self.lbl_accrual_note)
+        calc_box.append(c_in)
+
+        # Current Claim Breakdown Card (GridcoinStats style)
+        c_now = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        c_now.add_css_class("card-box")
+        c_now.append(self._make_sec("CLAIMING RIGHT NOW — WHAT YOU RECEIVE vs WHAT YOU LOSE"))
+
+        self.pb_keep = Gtk.ProgressBar()
+        self.pb_keep.set_show_text(True)
+        c_now.append(self.pb_keep)
+
+        g_now = Gtk.Grid(column_spacing=20, row_spacing=5)
+        self._now_lbls = {}
+        now_fields = [
+            ("status", "MRC Eligibility", "accent"),
+            ("pending", f"Accrued Pending Reward ({self._unit})", "mono"),
+            ("fee_lost", f"Total Fee Lost ({self._unit} / %)", "status-err"),
+            ("split", "Fee Split (80% Foundation / 20% Staker)", "status-warn"),
+            ("net", f"Net You Receive ({self._unit})", "status-ok"),
+            ("work_lost", "Crunching Equivalent Lost", "mono"),
+        ]
+        for idx, (fkey, flbl, fcss) in enumerate(now_fields):
+            g_now.attach(self._make_muted(f"{flbl}:"), 0, idx, 1, 1)
+            lv = Gtk.Label(label="-", xalign=0, selectable=True, hexpand=True)
+            lv.set_ellipsize(Pango.EllipsizeMode.END)
+            lv.add_css_class("mono")
+            if fcss and fcss != "mono":
+                lv.add_css_class(fcss)
+            self._now_lbls[fkey] = lv
+            g_now.attach(lv, 1, idx, 1, 1)
+        c_now.append(g_now)
+        calc_box.append(c_now)
+
+        # Wait-vs-Claim Comparison Schedule Card
+        c_sched = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        c_sched.add_css_class("card-box")
+        c_sched.append(self._make_sec("WAIT vs CLAIM SCHEDULE (HOW MUCH YOU SAVE BY WAITING)"))
+        self.sched_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.sched_hdr.add_css_class("table-header-row")
+        c_sched.append(self.sched_hdr)
+        c_sched.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        self.sched_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        c_sched.append(self.sched_rows)
+        calc_box.append(c_sched)
+
+        sc_calc.set_child(calc_box)
+        self.nb.append_page(sc_calc, Gtk.Label(label="🧮 Fee Calculator & Claim"))
+
+        # ---- Tab 2: Raw JSON & Dry-Run Output ----
+        sc_raw = Gtk.ScrolledWindow(vexpand=True)
         self.txt_raw = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
         self.txt_raw.add_css_class("log-view")
-        sc.set_child(self.txt_raw)
-        root.append(sc)
+        sc_raw.set_child(self.txt_raw)
+        self.nb.append_page(sc_raw, Gtk.Label(label="Raw JSON / Dry-Run"))
 
+        # ---- Submit Controls ----
         fee_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         lbl_fee = Gtk.Label(label=f"Optional Custom Fee ({self._unit}):", xalign=0)
+        lbl_fee.set_valign(Gtk.Align.CENTER)
         self.e_fee = Gtk.Entry(placeholder_text="Leave blank for automatic minimum fee", hexpand=True)
+        self.e_fee.set_valign(Gtk.Align.CENTER)
+        self.e_fee.connect("changed", lambda *_: self._recalc_ui())
         fee_row.append(lbl_fee)
         fee_row.append(self.e_fee)
         root.append(fee_row)
 
         self.chk_confirm = Gtk.CheckButton(
-            label="I understand this broadcasts a Manual Reward Claim request (`createmrcrequest`) to the network."
+            label="I understand this broadcasts a Manual Reward Claim request (`createmrcrequest`, requires fully unlocked wallet)."
         )
         self.chk_confirm.connect("toggled", self._sync_buttons)
         root.append(self.chk_confirm)
@@ -199,7 +302,8 @@ class MrcClaimDialog(Gtk.Window):
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.btn_refresh = Gtk.Button(label="↻ Refresh")
         self.btn_refresh.connect("clicked", lambda *_: self._load_async())
-        self.btn_dry = Gtk.Button(label="🔍 Dry-Run Estimate")
+        self.btn_dry = Gtk.Button(label="🔍 Daemon Dry-Run")
+        self.btn_dry.set_tooltip_text("Run `createmrcrequest true` on daemon (requires fully unlocked wallet)")
         self.btn_dry.connect("clicked", lambda *_: self._submit_mrc(dry_run=True))
         spacer = Gtk.Box(hexpand=True)
         btn_close = Gtk.Button(label="Close")
@@ -213,6 +317,17 @@ class MrcClaimDialog(Gtk.Window):
         root.append(btn_row)
 
         self._load_async()
+
+    def _make_sec(self, text):
+        lbl = Gtk.Label(label=text, xalign=0)
+        lbl.add_css_class("section-title")
+        return lbl
+
+    def _make_muted(self, text):
+        lbl = Gtk.Label(label=text, xalign=0)
+        lbl.set_valign(Gtk.Align.CENTER)
+        lbl.add_css_class("muted")
+        return lbl
 
     def _sync_buttons(self, *_):
         self.btn_claim.set_sensitive(not self._busy and self.chk_confirm.get_active())
@@ -229,39 +344,180 @@ class MrcClaimDialog(Gtk.Window):
     def _load_async(self):
         self._busy = True
         self._sync_buttons()
-        self.lbl_summary.set_text("Fetching getmrcinfo...")
+        self.lbl_summary.set_text("Fetching live getmrcinfo, magnitude & pending accrual...")
 
         def _worker():
-            info, err = node_ops.get_mrc_info(self._node_cfg)
-            GLib.idle_add(self._on_loaded, info, err)
+            dash, err = node_ops.fetch_mrc_dashboard(self._node_cfg, summary=self._summary)
+            GLib.idle_add(self._on_loaded, dash, err)
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_loaded(self, info, err):
+    def _on_loaded(self, dash, err):
         self._busy = False
         self._sync_buttons()
-        if err:
-            self.lbl_summary.set_text(f"MRC Info unavailable: {err}")
-            self.txt_raw.get_buffer().set_text(err)
+        if err or not dash:
+            self.lbl_summary.set_text(f"MRC dashboard unavailable: {err or 'No data'}")
+            self.txt_raw.get_buffer().set_text(err or "No data")
             return False
-        pend_wallet = float(self._summary.get("pending_reward") or 0.0)
-        q_cnt = int(info.get("queue_count") or 0)
-        min_fee = float(info.get("min_fee") or 0.0)
-        self.lbl_summary.set_text(
-            f"Wallet Pending Research: {pend_wallet:,.4f} {self._unit}  •  "
-            f"MRC Queue: {q_cnt} request(s)  •  Min Fee: {min_fee:,.4f} {self._unit}"
+
+        self._live_dash = dash
+        calc = dash["calc"]
+        self._mag_unit = float(calc.get("magnitude_unit") or 0.25)
+        w_mrc = dash.get("wallet_mrc") or {}
+        n_mrc = dash.get("network_mrc") or {}
+
+        lp_utc = str(dash.get("last_payout_utc") or "").strip()
+        lp_txt = f"Last Stake/MRC: {lp_utc} ({calc['accrual_days']:.1f}d ago)" if lp_utc else f"Accrual Age: {calc['accrual_days']:.1f}d ({dash.get('accrual_source', '')})"
+        sum_txt = (
+            f"Pending: {calc['pending_reward']:,.2f} {self._unit}  •  {lp_txt}  •  "
+            f"Magnitude: {calc['magnitude']:.2f}  •  Est. +{calc['daily_grc']:,.2f} {self._unit}/day"
         )
-        raw = info.get("raw")
-        txt = json.dumps(raw, indent=2, default=str) if raw is not None else "(empty response)"
-        self.txt_raw.get_buffer().set_text(txt)
+        self.lbl_summary.set_text(sum_txt)
+        self.lbl_summary.set_tooltip_text(sum_txt)
+        self.lbl_accrual_note.set_text(
+            f"Source: {dash.get('accrual_source', '')}  •  Formula: Fee % = 40% × (14 / days) for ≥14d  •  Split: 80% Foundation / 20% Staker"
+        )
+        self.txt_raw.get_buffer().set_text(json.dumps(dash.get("raw") or {}, indent=2, default=str))
+        self._apply_live_inputs()
         return False
+
+    def _apply_live_inputs(self):
+        if not self._live_dash:
+            return
+        calc = self._live_dash["calc"]
+        self._suppress_calc = True
+        self.e_pend.set_text(f"{float(calc['pending_reward']):.2f}")
+        self.e_days.set_text(f"{float(calc['accrual_days']):.1f}")
+        self.e_mag.set_text(f"{float(calc['magnitude']):.2f}")
+        self._suppress_calc = False
+        self._recalc_ui()
+
+    def _parse_f(self, entry, default=0.0):
+        s = entry.get_text().strip().replace(",", "").replace(" ", "")
+        try:
+            return max(0.0, float(s)) if s else default
+        except ValueError:
+            return default
+
+    def _recalc_ui(self):
+        if self._suppress_calc:
+            return
+        pend = self._parse_f(self.e_pend, 0.0)
+        days = self._parse_f(self.e_days, 0.0)
+        mag = self._parse_f(self.e_mag, 0.0)
+        custom_fee = self.e_fee.get_text().strip() or None
+
+        res = node_ops.compute_mrc_fee_schedule(
+            pending_reward=pend,
+            accrual_days=days,
+            magnitude=mag,
+            magnitude_unit=self._mag_unit,
+            custom_fee=custom_fee,
+        )
+        today = res["today"]
+        u = self._unit
+
+        if res["eligible_now"]:
+            self._now_lbls["status"].set_text(f"ELIGIBLE NOW  (Age {days:.1f}d ≥ 14d minimum)")
+            self._set_lbl_css(self._now_lbls["status"], "status-ok")
+            self.pb_keep.set_fraction(max(0.0, min(1.0, today["keep_pct"] / 100.0)))
+            self.pb_keep.set_text(f"You Keep {today['keep_pct']:.1f}% ({today['net_grc']:,.2f} {u})  •  Fee {today['fee_pct']:.1f}% ({today['fee_grc']:,.2f} {u})")
+        else:
+            rem = res["days_until_eligible"]
+            self._now_lbls["status"].set_text(f"LOCKED — Wait {rem:.1f} more day(s) to reach 14d minimum (100% fee if <14d)")
+            self._set_lbl_css(self._now_lbls["status"], "status-err")
+            self.pb_keep.set_fraction(0.0)
+            self.pb_keep.set_text(f"Locked (<14d) — unlocks in {rem:.1f}d at 40.0% fee")
+
+        self._now_lbls["pending"].set_text(f"{pend:,.4f} {u}  (est. +{res['daily_grc']:,.2f} {u}/day @ mag {mag:.2f})")
+        self._now_lbls["fee_lost"].set_text(f"-{today['fee_grc']:,.4f} {u}  ({today['fee_pct']:.2f}% of pending)")
+        self._now_lbls["split"].set_text(
+            f"Foundation (80%): {today['foundation_fee']:,.4f} {u}  •  Staker (20%): {today['staker_fee']:,.4f} {u}"
+        )
+        self._now_lbls["net"].set_text(f"{today['net_grc']:,.4f} {u}  ({today['keep_pct']:.2f}% kept)")
+        wl = today.get("work_days_lost")
+        self._now_lbls["work_lost"].set_text(f"≈ {wl:.1f} days of crunching output" if wl is not None else "-")
+
+        # Render Wait-vs-Claim comparison table
+        cols = [
+            ("SCENARIO", 0.0, 96, True),
+            ("AGE", 1.0, 52, False),
+            ("EST. PEND", 1.0, 92, False),
+            ("FEE %", 1.0, 62, False),
+            ("FEE LOST", 1.0, 88, False),
+            ("FOUND. 80%", 1.0, 84, False),
+            ("STAKER 20%", 1.0, 82, False),
+            ("NET REC.", 1.0, 94, False),
+            ("FEE SAVED", 1.0, 132, False),
+        ]
+        sgs = [Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for _ in cols]
+        clear_box(self.sched_hdr)
+        for i, (t, xa, mw, hexp) in enumerate(cols):
+            l = Gtk.Label(label=t, xalign=xa, hexpand=hexp)
+            l.set_size_request(mw, -1)
+            l.add_css_class("muted")
+            sgs[i].add_widget(l)
+            self.sched_hdr.append(l)
+
+        clear_box(self.sched_rows)
+        base_lbl = res.get("baseline_label", "Now")
+        for idx, row_d in enumerate(res["schedule"]):
+            r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            r.add_css_class("table-row")
+            if idx % 2 == 1:
+                r.add_css_class("table-row-alt")
+
+            elig = row_d["eligible"]
+            is_now = row_d["is_today"]
+            fee_css = "status-err" if (not elig or row_d["fee_pct"] >= 25.0) else ("status-warn" if row_d["fee_pct"] >= 10.0 else "status-ok")
+            saved_g = float(row_d.get("saved_on_current_grc") or 0.0)
+            saved_p = float(row_d.get("fee_pct_drop") or 0.0)
+            if not elig:
+                saved_s, saved_css = "Locked", "status-err"
+            elif saved_p > 0.01:
+                saved_s = f"+{saved_g:,.1f} (-{saved_p:.1f}%)" if pend > 0 else f"-{saved_p:.1f}%"
+                saved_css = "status-ok"
+            else:
+                saved_s, saved_css = "Baseline", "muted"
+
+            cells = [
+                (row_d["label"], ("accent", "mono") if is_now else "mono", None),
+                (f"{row_d['age_days']:.0f}d", "mono", None),
+                (f"{row_d['est_pending']:,.1f}", "mono", f"{row_d['est_pending']:,.4f} {u}"),
+                (f"{row_d['fee_pct']:.1f}%" if elig else "LOCKED", (fee_css, "mono"), None),
+                (f"-{row_d['fee_grc']:,.1f}" if elig else "-", (fee_css, "mono") if elig else "muted", None),
+                (f"{row_d['foundation_fee']:,.1f}" if elig else "-", "mono" if elig else "muted", None),
+                (f"{row_d['staker_fee']:,.1f}" if elig else "-", "mono" if elig else "muted", None),
+                (f"{row_d['net_grc']:,.1f}" if elig else "0.0", ("status-ok", "mono") if elig else "status-err", None),
+                (saved_s, (saved_css, "mono"), f"GRC saved on your current {pend:,.1f} {u} pending balance vs {base_lbl}"),
+            ]
+            for c_i, (txt, css, tip) in enumerate(cells):
+                _t, xa, mw, hexp = cols[c_i]
+                l = Gtk.Label(label=txt, xalign=xa, hexpand=hexp)
+                l.set_size_request(mw, -1)
+                if hexp:
+                    l.set_ellipsize(Pango.EllipsizeMode.END)
+                for c in (css if isinstance(css, (list, tuple)) else (css,)):
+                    if c:
+                        l.add_css_class(c)
+                if tip:
+                    l.set_tooltip_text(tip)
+                sgs[c_i].add_widget(l)
+                r.append(l)
+            self.sched_rows.append(r)
+
+    def _set_lbl_css(self, lbl, css):
+        for c in ("muted", "accent", "status-ok", "status-warn", "status-err"):
+            lbl.remove_css_class(c)
+        if css:
+            lbl.add_css_class(css)
 
     def _submit_mrc(self, dry_run=False):
         fee_txt = self.e_fee.get_text().strip()
         fee = fee_txt if fee_txt else None
         self._busy = True
         self._sync_buttons()
-        self._set_msg("Running MRC dry-run..." if dry_run else "Submitting createmrcrequest...", is_err=False)
+        self._set_msg("Running daemon MRC dry-run (`createmrcrequest true`)..." if dry_run else "Submitting `createmrcrequest`...", is_err=False)
 
         def _worker():
             ok, res = node_ops.create_mrc_request(self._node_cfg, fee=fee, dry_run=dry_run)
@@ -275,8 +531,9 @@ class MrcClaimDialog(Gtk.Window):
         if ok:
             pretty = json.dumps(res, indent=2, default=str) if isinstance(res, (dict, list)) else str(res)
             self.txt_raw.get_buffer().set_text(pretty)
+            self.nb.set_current_page(1)
             if dry_run:
-                self._set_msg("Dry-run succeeded — review details above.", is_err=False)
+                self._set_msg("Daemon dry-run succeeded — review exact output in Raw JSON / Dry-Run tab.", is_err=False)
             else:
                 self._set_msg("MRC request submitted successfully!", is_err=False)
                 if self._on_done:

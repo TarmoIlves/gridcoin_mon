@@ -1443,7 +1443,6 @@ def poll_node_snapshot(
         core_calls.append(("superblockage", []))
         core_calls.append(("explainmagnitude", []))
         core_calls.append(("listprojects", [True]))
-        core_calls.append(("getmrcinfo", []))
         core_calls.append(("listsidestakes", ["all"]))
     elif active_tab == "polls":
         core_calls.append(("listpolls", [bool(polls_show_finished)]))
@@ -1542,10 +1541,9 @@ def poll_node_snapshot(
         sb_age, _ = res.get(tab_base, ({}, None))
         exp_mag, _ = res.get(tab_base + 1, ([], None))
         proj_map, _ = res.get(tab_base + 2, ({}, None))
-        raw_mrc, mrc_err = res.get(tab_base + 3, (None, "unavailable"))
-        raw_ss, ss_err = res.get(tab_base + 4, (None, "unavailable"))
+        raw_ss, ss_err = res.get(tab_base + 3, (None, "unavailable"))
         research = normalize_research_data(sb_age, exp_mag, proj_map)
-        research["mrc"] = node_ops.normalize_mrc_info(None if mrc_err else raw_mrc)
+        research["mrc"] = node_ops.normalize_mrc_info(None)
         research["sidestakes"] = [] if ss_err else node_ops.normalize_sidestakes(raw_ss)
     elif active_tab == "polls":
         raw_polls, _ = res.get(tab_base, ([], None))

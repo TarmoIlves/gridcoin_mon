@@ -911,55 +911,171 @@ def prompt_export_transactions(txs, earnings_summary, node_name="node", chain="m
 
 
 def prompt_mrc_claim(node_cfg, summary=None):
-    """Inspect `getmrcinfo`, run optional dry-run, and submit confirmed `createmrcrequest`."""
+    """GridcoinStats-style MRC Fee/Loss/Wait-Savings Calculator + Dry-Run & Confirmed `createmrcrequest`."""
     from core import node_ops
 
     is_test = bool((summary or {}).get("is_testnet")) or (node_cfg or {}).get("network") == "testnet"
     unit = "tGRC" if is_test else "GRC"
     _clear_screen()
     tag = f" {BRIGHT_YELLOW}[TESTNET]{RESET}" if is_test else ""
-    print(f"{BOLD}{BRIGHT_CYAN}MANUAL REWARD CLAIM (MRC) — {node_cfg.get('name', 'Node')}{RESET}{tag}\n")
-    info, err = node_ops.get_mrc_info(node_cfg)
-    if err:
-        print(f"{BRIGHT_YELLOW}getmrcinfo note: {err}{RESET}\n")
-    else:
-        pend = float((summary or {}).get("pending_reward") or 0.0)
-        print(f"Wallet Pending Research : {pend:,.4f} {unit}")
-        print(f"MRC Queue Requests      : {info.get('queue_count', 0)}")
-        print(f"Calculated Min Fee      : {float(info.get('min_fee') or 0.0):,.4f} {unit}")
-        if info.get("raw") is not None:
-            print(f"\n{GRAY}{json.dumps(info['raw'], indent=2, default=str)[:900]}{RESET}\n")
-
-    try:
-        choice = input("[d] Dry-run estimate  |  [c] Submit MRC claim  |  [Enter] Return: ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        return ""
-    if choice not in ("d", "c"):
-        return ""
-
-    try:
-        fee_raw = input(f"Optional custom fee ({unit}, blank = auto minimum): ").strip()
-    except (EOFError, KeyboardInterrupt):
-        return ""
-    fee = fee_raw if fee_raw else None
-
-    if choice == "c":
+    print(f"{BOLD}{BRIGHT_CYAN}MANUAL REWARD CLAIM (MRC) & FEE CALCULATOR — {node_cfg.get('name', 'Node')}{RESET}{tag}\n")
+    print(f"{GRAY}Fetching live getmrcinfo, magnitude & pending accrual (works with locked wallet)...{RESET}")
+    dash, err = node_ops.fetch_mrc_dashboard(node_cfg, summary=summary)
+    if err or not dash:
+        print(f"{BRIGHT_RED}MRC dashboard unavailable: {err or 'No data'}{RESET}\n")
         try:
-            ans = input("Broadcast createmrcrequest to network now? [y/N]: ").strip().lower()
+            input("Press Enter to return...")
+        except (EOFError, KeyboardInterrupt):
+            pass
+        return ""
+
+    live_calc = dash["calc"]
+    pend = float(live_calc["pending_reward"])
+    days = float(live_calc["accrual_days"])
+    mag = float(live_calc["magnitude"])
+    mag_u = float(live_calc["magnitude_unit"])
+    show_json = False
+    notice = ""
+    last_rpc_out = None
+
+    while True:
+        _clear_screen()
+        res = node_ops.compute_mrc_fee_schedule(
+            pending_reward=pend,
+            accrual_days=days,
+            magnitude=mag,
+            magnitude_unit=mag_u,
+        )
+        today = res["today"]
+        w_mrc = dash.get("wallet_mrc") or {}
+        n_mrc = dash.get("network_mrc") or {}
+
+        print(f"{BOLD}{BRIGHT_CYAN}MANUAL REWARD CLAIM (MRC) & FEE CALCULATOR — {node_cfg.get('name', 'Node')}{RESET}{tag}")
+        if notice:
+            print(f"{BRIGHT_YELLOW}{notice}{RESET}")
+        print()
+
+        if show_json:
+            payload = last_rpc_out if last_rpc_out is not None else (dash.get("raw") or {})
+            lines = json.dumps(payload, indent=2, default=str).splitlines()
+            for ln in lines[:44]:
+                print(ln)
+            if len(lines) > 44:
+                print(f"{GRAY}... ({len(lines) - 44} more lines truncated){RESET}")
+        else:
+            if res["eligible_now"]:
+                elig_s = f"{BRIGHT_GREEN}ELIGIBLE NOW{RESET} (Age {days:.1f}d >= 14d minimum)"
+            else:
+                elig_s = f"{BRIGHT_RED}LOCKED{RESET} — wait {res['days_until_eligible']:.1f}d to reach 14d minimum (100% fee < 14d)"
+
+            print(f"{BOLD}CLAIMING RIGHT NOW (GridcoinStats Breakdown){RESET}")
+            print(f"  {GRAY}{'MRC Eligibility:':<24}{RESET} {elig_s}")
+            if dash.get("last_payout_utc"):
+                print(f"  {GRAY}{'Last Stake / MRC:':<24}{RESET} {dash['last_payout_utc']}  ({dash.get('last_payout_source', '')})")
+            print(f"  {GRAY}{'Pending Research:':<24}{RESET} {BRIGHT_CYAN}{pend:,.4f} {unit}{RESET}  (Mag {mag:.2f}  •  +{res['daily_grc']:,.2f} {unit}/day)")
+            print(f"  {GRAY}{'Total Fee Lost:':<24}{RESET} {BRIGHT_RED}-{today['fee_grc']:,.4f} {unit}  ({today['fee_pct']:.2f}%){RESET}")
+            print(f"  {GRAY}{'Fee Split (80/20):':<24}{RESET} {BRIGHT_YELLOW}Foundation {today['foundation_fee']:,.4f}{RESET}  •  Staker {today['staker_fee']:,.4f} {unit}")
+            print(f"  {GRAY}{'Net You Receive:':<24}{RESET} {BRIGHT_GREEN}{today['net_grc']:,.4f} {unit}  ({today['keep_pct']:.2f}% kept){RESET}")
+            if today.get("work_days_lost") is not None:
+                print(f"  {GRAY}{'Work Equivalent Lost:':<24}{RESET} ~{today['work_days_lost']:.1f} days of crunching")
+            if int(w_mrc.get("total_mrcs_paid") or 0) > 0:
+                print(
+                    f"  {GRAY}{'Your Past MRCs:':<24}{RESET} {int(w_mrc['total_mrcs_paid']):,} paid  •  "
+                    f"Net {float(w_mrc['total_net_paid']):,.2f} {unit}  •  Avg Fee {float(w_mrc['avg_fee_pct']):.1f}%"
+                )
+            if int(n_mrc.get("total_mrcs_paid") or 0) > 0:
+                print(
+                    f"  {GRAY}{'Network MRCs:':<24}{RESET} {int(n_mrc['total_mrcs_paid']):,} paid  •  "
+                    f"Avg Fee {float(n_mrc['avg_fee_pct']):.1f}%"
+                )
+
+            print(f"\n{BOLD}WAIT vs CLAIM SCHEDULE (Baseline: {res['baseline_label']}){RESET}")
+            print(
+                f"  {GRAY}{'SCENARIO':<14} {'AGE':>5} {'EST.PEND':>10} {'FEE%':>7} "
+                f"{'FEE LOST':>10} {'FOUND.80%':>10} {'NET REC.':>10} {'FEE SAVED':>15}{RESET}"
+            )
+            for row_d in res["schedule"]:
+                elig = row_d["eligible"]
+                fc = BRIGHT_RED if (not elig or row_d["fee_pct"] >= 25.0) else (BRIGHT_YELLOW if row_d["fee_pct"] >= 10.0 else BRIGHT_GREEN)
+                sp = float(row_d.get("fee_pct_drop") or 0.0)
+                sg = float(row_d.get("saved_on_current_grc") or 0.0)
+                if not elig:
+                    sav_s, sc = "Locked", BRIGHT_RED
+                elif sp > 0.01:
+                    sav_s = f"+{sg:,.1f}(-{sp:.1f}%)" if pend > 0 else f"-{sp:.1f}%"
+                    sc = BRIGHT_GREEN
+                else:
+                    sav_s, sc = "Baseline", GRAY
+                lbl_c = BRIGHT_CYAN if row_d["is_today"] else RESET
+                fee_p_s = f"{row_d['fee_pct']:.1f}%" if elig else "LOCKED"
+                fee_g_s = f"-{row_d['fee_grc']:,.1f}" if elig else "-"
+                found_s = f"{row_d['foundation_fee']:,.1f}" if elig else "-"
+                print(
+                    f"  {lbl_c}{row_d['label']:<14}{RESET} {row_d['age_days']:>4.0f}d {row_d['est_pending']:>10,.1f} "
+                    f"{fc}{fee_p_s:>7}{RESET} "
+                    f"{fc}{fee_g_s:>10}{RESET} "
+                    f"{found_s:>10} "
+                    f"{(BRIGHT_GREEN if elig else BRIGHT_RED)}{row_d['net_grc']:>10,.1f}{RESET} "
+                    f"{sc}{sav_s:>15}{RESET}"
+                )
+
+        print(
+            f"\n{GRAY}Commands: [w] What-If Inputs  [l] Fill Current State  [j] Raw JSON  "
+            f"[d] Daemon Dry-Run  [c] Submit MRC Claim  [Enter] Back{RESET}"
+        )
+        try:
+            choice = input("> ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             return ""
-        if ans not in ("y", "yes"):
+        notice = ""
+        if not choice or choice == "q":
             return ""
-
-    ok, res = node_ops.create_mrc_request(node_cfg, fee=fee, dry_run=(choice == "d"))
-    c = BRIGHT_GREEN if ok else BRIGHT_RED
-    out_s = json.dumps(res, indent=2, default=str) if isinstance(res, (dict, list)) else str(res)
-    print(f"\n{c}{out_s}{RESET}")
-    try:
-        input("\nPress Enter to return...")
-    except (EOFError, KeyboardInterrupt):
-        pass
-    return "MRC request submitted" if (ok and choice == "c") else ""
+        if choice == "j":
+            show_json = not show_json
+        elif choice == "l":
+            pend = float(live_calc["pending_reward"])
+            days = float(live_calc["accrual_days"])
+            mag = float(live_calc["magnitude"])
+            notice = "Reset calculator inputs to live node values."
+        elif choice == "w":
+            try:
+                p_in = input(f"Pending {unit} (current {pend:.2f}, Enter to keep): ").strip()
+                d_in = input(f"Days since last claim (current {days:.1f}, Enter to keep): ").strip()
+                m_in = input(f"Magnitude (current {mag:.2f}, Enter to keep): ").strip()
+                if p_in:
+                    pend = max(0.0, float(p_in.replace(",", "")))
+                if d_in:
+                    days = max(0.0, float(d_in.replace(",", "")))
+                if m_in:
+                    mag = max(0.0, float(m_in.replace(",", "")))
+            except (ValueError, EOFError, KeyboardInterrupt):
+                notice = "Invalid numeric input."
+        elif choice in ("d", "c"):
+            try:
+                fee_raw = input(f"Optional custom fee ({unit}, blank = auto minimum): ").strip()
+            except (EOFError, KeyboardInterrupt):
+                continue
+            fee = fee_raw if fee_raw else None
+            if choice == "c":
+                try:
+                    ans = input("Broadcast createmrcrequest to network now? [y/N]: ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    continue
+                if ans not in ("y", "yes"):
+                    continue
+            ok, rpc_res = node_ops.create_mrc_request(node_cfg, fee=fee, dry_run=(choice == "d"))
+            last_rpc_out = rpc_res
+            c = BRIGHT_GREEN if ok else BRIGHT_RED
+            out_s = json.dumps(rpc_res, indent=2, default=str) if isinstance(rpc_res, (dict, list)) else str(rpc_res)
+            print(f"\n{c}{out_s}{RESET}")
+            try:
+                input("\nPress Enter to continue...")
+            except (EOFError, KeyboardInterrupt):
+                pass
+            if ok and choice == "c":
+                return "MRC request submitted"
+        else:
+            notice = "Use w (What-If), l (Live), j (JSON), d (Dry-Run), c (Submit), or Enter."
 
 
 def show_sidestakes(node_cfg):
@@ -2116,9 +2232,13 @@ def _show_decoded_tx_tui(node_cfg, tx_summary, is_testnet=False, summary=None):
                     val = float(vo.get("value") or 0.0)
                     print(f"    {GRAY}#{vo.get('n', 0):<2}{RESET} {vo.get('address_display', '-'):<40} {BRIGHT_GREEN if val > 0 else GRAY}{val:>16,.8f} {unit}{RESET}")
         bhash = str(tx_summary.get("blockhash") or "").strip()
+        from core import block_explorer as _be
+        tx_cpids = _be.extract_tx_cpids(tx_summary)
         opts = ["[j] Toggle JSON"]
         if bhash:
             opts.append("[b] Open Block")
+        if tx_cpids:
+            opts.append(f"[c] Inspect CPID ({tx_cpids[0][:10]}…)")
         opts.append("[Enter] Back")
         try:
             cmd = input(f"\n{GRAY}{'  '.join(opts)}: {RESET}").strip().lower()
@@ -2131,13 +2251,16 @@ def _show_decoded_tx_tui(node_cfg, tx_summary, is_testnet=False, summary=None):
         elif cmd == "b" and bhash:
             prompt_block_explorer(node_cfg, initial_query=bhash, is_testnet=is_testnet, summary=summary)
             return
+        elif cmd == "c" and tx_cpids:
+            prompt_cpid_inspector(node_cfg, initial_cpid=tx_cpids[0], is_testnet=is_testnet, summary=summary)
 
 
-def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=None):
+def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=None, resolved_from_address=""):
     """Interactive cooked-mode CPID Researcher Inspector (1:1 GTK 4 parity)."""
     from core import block_explorer
 
     cpid = str(initial_cpid or "").strip().lower()
+    res_addr = str(resolved_from_address or "").strip()
     if not cpid:
         _clear_screen()
         print(f"{BOLD}{BRIGHT_CYAN}CPID RESEARCHER INSPECTOR{RESET}\n")
@@ -2179,6 +2302,8 @@ def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=N
             for i, nm in ((1, "Overview & Projects"), (2, f"History ({lb} SBs)"), (3, "Raw JSON"))
         )
         print(f"{BOLD}{BRIGHT_CYAN}CPID INSPECTOR — {cpid}{RESET}")
+        if res_addr:
+            print(f"{BRIGHT_GREEN}Resolved from GRC Address: {res_addr}{RESET}")
         print(f"{tabs}\n")
         if notice:
             print(f"{BRIGHT_RED}{notice}{RESET}\n")
@@ -2190,6 +2315,12 @@ def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=N
                 print(f"  {GRAY}{'Beacon Address:':<22}{RESET} {b['address']}")
                 print(f"  {GRAY}{'Magnitude:':<22}{RESET} {BRIGHT_CYAN}{data['magnitude']:.2f}{RESET}  (Min {data['mag_min']:.2f} / Avg {data['mag_avg']:.2f} / Max {data['mag_max']:.2f})")
                 print(f"  {GRAY}{'Est. Earnings:':<22}{RESET} {BRIGHT_GREEN}{data['est_daily_grc']:,.2f} {unit}/day{RESET}  •  {data['est_monthly_grc']:,.1f} {unit}/mo")
+                mrc_s = data.get("mrc_summary") if isinstance(data.get("mrc_summary"), dict) else None
+                if mrc_s and int(mrc_s.get("total_mrcs_paid") or 0) > 0:
+                    print(
+                        f"  {GRAY}{'MRC History:':<22}{RESET} {int(mrc_s['total_mrcs_paid']):,} paid  •  "
+                        f"Net {float(mrc_s.get('total_net_paid') or 0.0):,.2f} {unit}  •  Avg Fee {float(mrc_s.get('avg_fee_pct') or 0.0):.1f}%"
+                    )
                 projs = data.get("projects") or []
                 print(f"\n  {BOLD}BOINC Projects ({len(projs)}):{RESET}")
                 if not projs:
@@ -2223,9 +2354,9 @@ def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=N
                         if len(active_p) > 6:
                             leg_bits.append(f"{GRAY}+{len(active_p) - 6} more{RESET}")
                         print(f"  {'  '.join(leg_bits)}\n")
-                    print(f"  {GRAY}{'PROJECT':<26} {'RAC':>12} {'MAG':>9} {'SHARE':>7}{RESET}")
-                    for p in projs[:20]:
-                        print(f"  {BRIGHT_CYAN}{p['project'][:26]:<26}{RESET} {p['rac']:>12,.1f} {p['magnitude']:>9.2f} {p['share_pct']:>6.1f}%")
+                    print(f"  {GRAY}{'ROW':>3}  {'PROJECT':<24} {'RAC':>12} {'MAG':>9} {'SHARE':>7}{RESET}")
+                    for idx, p in enumerate(projs[:20], 1):
+                        print(f"  {GRAY}{idx:>3}{RESET}  {BRIGHT_CYAN}{p['project'][:24]:<24}{RESET} {p['rac']:>12,.1f} {p['magnitude']:>9.2f} {p['share_pct']:>6.1f}%")
             elif tab == 2:
                 from cli.terminal_box import get_terminal_size
                 from cli.terminal_charts import render_area_chart, supports_braille, supports_truecolor
@@ -2269,7 +2400,7 @@ def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=N
                 if len(lines) > 45:
                     print(f"{GRAY}... ({len(lines) - 45} more lines truncated){RESET}")
 
-        v_hint = f"  [v] Table/Chart  [w] Window ({lb} SBs)" if tab == 2 else ""
+        v_hint = f"  [v] Table/Chart  [w] Window ({lb} SBs)" if tab == 2 else "  [p <row>] Project Explorer"
         print(f"\n{GRAY}Commands: [1-3] Tabs{v_hint}  [g <cpid>] Lookup Another CPID  [i <row|height>] Inspect SB  [Enter] Back{RESET}")
         try:
             cmd = input("> ").strip()
@@ -2286,6 +2417,19 @@ def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=N
         elif low == "w":
             lb_idx = (lb_idx + 1) % len(block_explorer.SB_LOOKBACK_CHOICES)
             _load(cpid)
+        elif low.startswith("p") and data:
+            arg = cmd[2:].strip() if low.startswith("p ") else ""
+            projs = data.get("projects") or []
+            p_idx = (int(arg) - 1) if arg.isdigit() else 0
+            if 0 <= p_idx < len(projs):
+                prompt_project_inspector(
+                    node_cfg,
+                    project_name=projs[p_idx]["project"],
+                    magnitude_unit=float(data.get("magnitude_unit") or 0.25),
+                    is_testnet=is_testnet,
+                )
+            else:
+                notice = f"Enter a project row 1..{len(projs)}."
         elif low.startswith("g"):
             arg = cmd[2:].strip() if low.startswith("g ") else ""
             if not arg:
@@ -2294,6 +2438,7 @@ def prompt_cpid_inspector(node_cfg, initial_cpid="", is_testnet=False, summary=N
                 except (EOFError, KeyboardInterrupt):
                     continue
             if arg:
+                res_addr = ""
                 _load(arg)
         elif low.startswith("i") and data:
             arg = cmd[2:].strip() if low.startswith("i ") else ""
@@ -2334,6 +2479,15 @@ def prompt_block_explorer(node_cfg, initial_block=None, initial_query=None, is_t
         if rtype == "tx":
             _show_decoded_tx_tui(node_cfg, payload, is_testnet=is_testnet, summary=summary)
             return True
+        if rtype == "cpid":
+            prompt_cpid_inspector(
+                node_cfg,
+                initial_cpid=payload.get("cpid", ""),
+                is_testnet=is_testnet,
+                summary=summary,
+                resolved_from_address=str(payload.get("resolved_from_address") or ""),
+            )
+            return True
         cur_blk = payload
         decoded_txs = None
         view_mode = "details"
@@ -2351,8 +2505,8 @@ def prompt_block_explorer(node_cfg, initial_block=None, initial_query=None, is_t
             return ""
     else:
         _clear_screen()
-        print(f"{BOLD}{BRIGHT_CYAN}UNIVERSAL EXPLORER — BLOCK / TXID / CPID / DATE{RESET}\n")
-        print(f"{GRAY}Enter height (3400000), 64-char hash/TxID, 32-char CPID, date (2026-12-25), 'latest', or 'superblock'.{RESET}")
+        print(f"{BOLD}{BRIGHT_CYAN}UNIVERSAL EXPLORER — BLOCK / TXID / CPID / ADDRESS / DATE{RESET}\n")
+        print(f"{GRAY}Enter height (3400000), 64-char hash/TxID, 32-char CPID, GRC address (S…/R…), date (2026-12-25), 'latest', or 'superblock'.{RESET}")
         try:
             q = input("Query (Enter to cancel): ").strip()
         except (EOFError, KeyboardInterrupt):
@@ -2420,7 +2574,7 @@ def prompt_block_explorer(node_cfg, initial_block=None, initial_query=None, is_t
 
         sb_hint = "  [ps/ns] Prev/Next SB" if (cur_blk and cur_blk.get("is_superblock")) else ""
         print(
-            f"\n{GRAY}Commands: [p] Prev  [n] Next{sb_hint}  [g <query>] Jump (h/hash/TxID/CPID/YYYY-MM-DD)  "
+            f"\n{GRAY}Commands: [p] Prev  [n] Next{sb_hint}  [g <query>] Jump (h/hash/TxID/CPID/Addr/Date)  "
             f"[l] Latest  [s] SB  [c] CPID  [t] TXs  [j] JSON  [z] SB Analysis  [Enter] Back{RESET}"
         )
         try:
@@ -2747,14 +2901,21 @@ def prompt_project_inspector(node_cfg, project_row=None, project_name=None, magn
 
 
 def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
-    """Interactive cooked-mode Superblock Analysis, Projects & Network Leaderboard (1:1 GTK 4 parity)."""
+    """Interactive cooked-mode Superblock Analysis, Projects, Leaderboard, Beacons & Protocol Rules."""
     from core import block_explorer
 
     lb_idx = 1  # default 30 superblocks
-    tab = 1  # 1=Overview, 2=History, 3=Projects, 4=Leaderboard, 5=Raw JSON
+    tab = 1  # 1=Overview, 2=History, 3=Projects, 4=Leaderboard, 5=Beacons, 6=Protocol, 7=Raw JSON
     hist_chart_mode = False
     lb_show_all = False
     sb_metric_idx = 0
+    proj_sort_idx = 0
+    proj_sort_asc = False
+    bcn_data = None
+    bcn_filter_idx = 0
+    bcn_filters = (("all", "All"), ("active", "Active"), ("pending", "Pending"), ("expiring", "Expiring ≤30d"))
+    bcn_search = ""
+    proto_data = None
     unit = "tGRC" if is_testnet else "GRC"
     sb_metrics = (
         ("active_beacons", "Active Beacons", "", "purple"),
@@ -2782,6 +2943,34 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
             data = res
             notice = ""
 
+    def _load_beacons(force=False):
+        nonlocal bcn_data, notice
+        if not force and bcn_data is not None:
+            return
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}NETWORK BEACONS EXPLORER{RESET}\n")
+        print(f"{GRAY}Loading live beaconreport...{RESET}")
+        res, err = block_explorer.fetch_beacons_report(node_cfg, timeout=16.0)
+        if err or not res:
+            notice = err or "beaconreport unavailable."
+        else:
+            bcn_data = res
+            notice = ""
+
+    def _load_protocol(force=False):
+        nonlocal proto_data, notice
+        if not force and proto_data is not None:
+            return
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}ON-CHAIN PROTOCOL RULES & MRC ECONOMICS{RESET}\n")
+        print(f"{GRAY}Loading listprotocolentries & network getmrcinfo...{RESET}")
+        res, err = block_explorer.fetch_protocol_rules(node_cfg, timeout=14.0)
+        if err or not res:
+            notice = err or "Protocol rules unavailable."
+        else:
+            proto_data = res
+            notice = ""
+
     def _fmt_d(val, is_float=False):
         if val is None:
             return f"{GRAY}-{RESET}"
@@ -2804,7 +2993,7 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
         lb = block_explorer.SB_LOOKBACK_CHOICES[lb_idx]
         tabs_bar = "  ".join(
             f"{BOLD}{BRIGHT_CYAN}[{i}: {nm}]{RESET}" if i == tab else f"{GRAY}[{i}: {nm}]{RESET}"
-            for i, nm in ((1, "Overview"), (2, "History"), (3, "Projects"), (4, "Leaderboard"), (5, "Raw JSON"))
+            for i, nm in ((1, "Overview"), (2, "History"), (3, "Projects"), (4, "Leaderboard"), (5, "Beacons"), (6, "Protocol"), (7, "JSON"))
         )
         print(f"{BOLD}{BRIGHT_CYAN}SUPERBLOCK ANALYSIS{RESET}  {GRAY}(Window: {lb} SBs){RESET}")
         print(f"{tabs_bar}\n")
@@ -2931,7 +3120,10 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
                     print(f"{GRAY}... ({len(rows) - 25} older superblocks in window){RESET}")
 
         elif tab == 3:
-            projs = data.get("projects") or []
+            s_key, s_lbl = block_explorer.PROJECT_SORT_KEYS[proj_sort_idx]
+            projs = block_explorer.sort_projects(data.get("projects") or [], s_key, ascending=proj_sort_asc)
+            dir_ch = "▲" if proj_sort_asc else "▼"
+            print(f"{GRAY}Sorted by:{RESET} {BRIGHT_CYAN}{s_lbl} {dir_ch}{RESET}\n")
             print(f"{GRAY}{'ROW':>3} {'PROJECT':<21} {'STATUS':<13} {'CPIDS':>5} {'AVG RAC':>9} {'TOTAL RAC':>12} {'RAC/1MAG':>9} {'Y.MAG':>7}{RESET}")
             for idx, p in enumerate(projs[:28], 1):
                 um = float(p.get("user_mag") or 0.0)
@@ -2947,7 +3139,7 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
                     f"{(f'{tr:,.0f}' if tr > 0 else '-'):>12} {(f'{r1m:,.0f}' if r1m > 0 else '-'):>9} "
                     f"{(f'{um:.2f}' if um > 0 else '-'):>7}"
                 )
-            print(f"\n{GRAY}Tip: type `i <row>` to open Project Explorer & What-If RAC Calculator.{RESET}")
+            print(f"\n{GRAY}Tip: type `i <row>` for Project Explorer, `s` to cycle sort column, `a` to flip ▲/▼.{RESET}")
 
         elif tab == 4:
             lbd = data.get("leaderboard") or {}
@@ -2984,6 +3176,64 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
                     print(f"{GRAY}... showing top {limit} of {len(top)} (type `m` to toggle Top 25 / Top 50){RESET}")
                 print(f"\n{GRAY}Tip: type `i <rank>` to inspect any researcher CPID.{RESET}")
 
+        elif tab == 5:
+            if bcn_data is None:
+                _load_beacons(force=False)
+            if not bcn_data:
+                print(f"{GRAY}Network beacon report unavailable.{RESET}")
+            else:
+                fk, flbl = bcn_filters[bcn_filter_idx]
+                q_s = bcn_search.strip().lower()
+                matched = []
+                for b in (bcn_data.get("beacons") or []):
+                    if fk == "active" and not b["is_active"]:
+                        continue
+                    if fk == "pending" and not b["is_pending"]:
+                        continue
+                    if fk == "expiring" and not b["expiring_soon"]:
+                        continue
+                    if q_s and (q_s not in b["cpid"].lower()) and (q_s not in b["address"].lower()):
+                        continue
+                    matched.append(b)
+                print(
+                    f"{GRAY}Total:{RESET} {bcn_data['total']:,}  •  {BRIGHT_GREEN}Active:{RESET} {bcn_data['active']:,}  •  "
+                    f"{BRIGHT_CYAN}Pending:{RESET} {bcn_data['pending']:,}  •  {BRIGHT_YELLOW}Exp ≤30d:{RESET} {bcn_data['expiring_30d']:,}  •  "
+                    f"Filter: {BRIGHT_CYAN}{flbl}{RESET}" + (f"  Search: '{bcn_search}'" if bcn_search else "") + "\n"
+                )
+                print(f"{GRAY}{'ROW':>3}  {'CPID':<32}  {'ADDRESS':<34}  {'STATUS':<9}  {'AGE':>6}{RESET}")
+                for idx, b in enumerate(matched[:24], 1):
+                    st_t = f"Exp {b['days_left']:.0f}d" if b["expiring_soon"] else b["status_text"]
+                    sc = BRIGHT_YELLOW if b["expiring_soon"] else (BRIGHT_CYAN if b["is_pending"] else (BRIGHT_GREEN if b["is_active"] else GRAY))
+                    age_s = f"{b['age_days']:,.0f}d" if b.get("age_days") is not None else "-"
+                    print(f"{GRAY}{idx:>3}{RESET}  {b['cpid']:<32}  {b['address'][:34]:<34}  {sc}{st_t[:9]:<9}{RESET}  {age_s:>6}")
+                if len(matched) > 24:
+                    print(f"{GRAY}... showing 24 of {len(matched):,} matching beacons (type `/ <query>` to filter){RESET}")
+                print(f"\n{GRAY}Tip: type `i <row>` to inspect CPID, `f` to cycle status filter, `/ <text>` to search.{RESET}")
+
+        elif tab == 6:
+            if proto_data is None:
+                _load_protocol(force=False)
+            if not proto_data:
+                print(f"{GRAY}Protocol rules unavailable.{RESET}")
+            else:
+                proto = proto_data.get("protocol") or {}
+                nmrc = proto_data.get("network_mrc") or {}
+                print(f"{BOLD}ON-CHAIN PROTOCOL DIRECTIVES (listprotocolentries — {proto.get('active_count', 0)} active){RESET}")
+                for e in (proto.get("entries") or [])[:18]:
+                    kc = GRAY if e["is_deleted"] else BRIGHT_CYAN
+                    vc = GRAY if e["is_deleted"] else BRIGHT_GREEN
+                    print(f"  {kc}{e['key']:<36}{RESET} {vc}{e['display_value'][:42]}{RESET}")
+                    print(f"    {GRAY}{e['description']} ({e['status']}, {e['time_utc']}){RESET}")
+                print(f"\n{BOLD}MRC PROTOCOL ECONOMICS{RESET}")
+                print(f"  {GRAY}{'Protocol Formula:':<24}{RESET} Min 14d  •  Fee = 40% × (14 / days)  •  80% Foundation / 20% Staker")
+                if nmrc.get("available"):
+                    print(f"  {GRAY}{'MRCs Paid (7d):':<24}{RESET} {int(nmrc.get('total_mrcs_paid') or 0):,}  ({int(nmrc.get('total_mrcs_fee_boosted') or 0):,} boosted)")
+                    print(f"  {GRAY}{'Claimed / Net (7d):':<24}{RESET} {float(nmrc.get('total_research_rewards') or 0.0):,.2f} / {BRIGHT_GREEN}{float(nmrc.get('total_net_paid') or 0.0):,.2f} {unit}{RESET}")
+                    print(f"  {GRAY}{'Foundation / Staker:':<24}{RESET} {BRIGHT_YELLOW}{float(nmrc.get('total_foundation_fees') or 0.0):,.2f}{RESET} / {float(nmrc.get('total_staker_fees') or 0.0):,.2f} {unit}  (Avg {float(nmrc.get('avg_fee_pct') or 0.0):.2f}%)")
+                else:
+                    print(f"  {GRAY}{'7d Network MRC Stats:':<24}{RESET} On-demand only (type `n` to query last 7d without full V12 scan)")
+                print(f"\n{GRAY}Tip: type `m` to open MRC Fee Calculator, `n` to load last 7d network MRC stats.{RESET}")
+
         else:
             lines = json.dumps(data.get("raw") or {}, indent=2, default=str).splitlines()
             for ln in lines[:45]:
@@ -2995,13 +3245,17 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
         if tab == 2:
             extra_h = "  [v] Table/Chart" + ("  [m] Metric" if hist_chart_mode else "") + "  [c <r1> <r2>] Diff"
         elif tab == 3:
-            extra_h = "  [i <row>] Project & Calc"
+            extra_h = "  [s] Sort  [a] ▲/▼  [i <row>] Project & Calc"
         elif tab == 4:
             extra_h = "  [i <rank>] Inspect CPID  [m] Top 25/50"
+        elif tab == 5:
+            extra_h = "  [f] Filter  [/ <q>] Search  [i <row>] Inspect CPID"
+        elif tab == 6:
+            extra_h = "  [m] MRC Calculator  [n] Load 7d Net MRC"
         else:
             extra_h = "  [i <height>] Inspect SB"
         print(
-            f"\n{GRAY}Commands: [1-5] Tabs{extra_h}  [w] Window ({lb} SBs)  [p] CPID  [r] Refresh  [Enter] Back{RESET}"
+            f"\n{GRAY}Commands: [1-7] Tabs{extra_h}  [w] Window ({lb} SBs)  [p] CPID  [r] Refresh  [Enter] Back{RESET}"
         )
         try:
             cmd = input("> ").strip()
@@ -3011,14 +3265,46 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
         if not cmd or cmd.lower() == "q":
             return ""
         low = cmd.lower()
-        if low in ("1", "2", "3", "4", "5"):
+        if low in ("1", "2", "3", "4", "5", "6", "7"):
             tab = int(low)
+            if tab == 5:
+                _load_beacons(force=False)
+            elif tab == 6:
+                _load_protocol(force=False)
+        elif low == "s" and tab == 3:
+            proj_sort_idx = (proj_sort_idx + 1) % len(block_explorer.PROJECT_SORT_KEYS)
+            sk, _sl = block_explorer.PROJECT_SORT_KEYS[proj_sort_idx]
+            proj_sort_asc = sk in ("name", "status")
+        elif low == "a" and tab == 3:
+            proj_sort_asc = not proj_sort_asc
+        elif low == "f" and tab == 5:
+            bcn_filter_idx = (bcn_filter_idx + 1) % len(bcn_filters)
+        elif (low == "/" or low.startswith("/")) and tab == 5:
+            arg = cmd[1:].strip()
+            if arg == "":
+                try:
+                    arg = input("Filter CPID or GRC address (blank to clear): ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    continue
+            bcn_search = arg
+        elif low == "n" and tab == 6 and proto_data:
+            from core import node_ops as _nops
+            _clear_screen()
+            print(f"{GRAY}Querying bounded 7-day network MRC stats...{RESET}")
+            info7, lh7, err7 = _nops.fetch_recent_mrc_stats(node_cfg, cpid="*", lookback_days=7, timeout=20.0)
+            if err7:
+                notice = f"7d MRC stats failed: {err7}"
+            else:
+                proto_data["network_mrc"] = info7
+                proto_data["network_mrc_low_height"] = lh7
         elif low == "v":
             tab = 2
             hist_chart_mode = not hist_chart_mode
         elif low == "m":
             if tab == 4:
                 lb_show_all = not lb_show_all
+            elif tab == 6:
+                prompt_mrc_claim(node_cfg, summary=summary)
             else:
                 tab = 2
                 hist_chart_mode = True
@@ -3027,7 +3313,12 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
             lb_idx = (lb_idx + 1) % len(block_explorer.SB_LOOKBACK_CHOICES)
             _reload()
         elif low == "r":
-            _reload()
+            if tab == 5:
+                _load_beacons(force=True)
+            elif tab == 6:
+                _load_protocol(force=True)
+            else:
+                _reload()
         elif low == "p":
             prompt_cpid_inspector(node_cfg, initial_cpid=(cpid if block_explorer._HEX32_RE.match(cpid) else ""), is_testnet=is_testnet, summary=summary)
         elif low.startswith("c ") and data:
@@ -3057,7 +3348,8 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
         elif low == "i" or low.startswith("i "):
             arg = cmd[2:].strip() if low.startswith("i ") else ""
             if tab == 3 and data:
-                projs = data.get("projects") or []
+                s_key, _s_lbl = block_explorer.PROJECT_SORT_KEYS[proj_sort_idx]
+                projs = block_explorer.sort_projects(data.get("projects") or [], s_key, ascending=proj_sort_asc)
                 idx = (int(arg) - 1) if arg.isdigit() else 0
                 if 0 <= idx < len(projs):
                     prompt_project_inspector(
@@ -3080,6 +3372,22 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
                     else:
                         notice = f"Enter a rank 1..{len(top)} or a 32-char CPID."
                 continue
+            if tab == 5 and bcn_data:
+                fk, _flbl = bcn_filters[bcn_filter_idx]
+                q_s = bcn_search.strip().lower()
+                matched = [
+                    b for b in (bcn_data.get("beacons") or [])
+                    if not (fk == "active" and not b["is_active"])
+                    and not (fk == "pending" and not b["is_pending"])
+                    and not (fk == "expiring" and not b["expiring_soon"])
+                    and (not q_s or q_s in b["cpid"].lower() or q_s in b["address"].lower())
+                ]
+                idx = (int(arg) - 1) if arg.isdigit() else 0
+                if 0 <= idx < len(matched):
+                    prompt_cpid_inspector(node_cfg, initial_cpid=matched[idx]["cpid"], is_testnet=is_testnet, summary=summary)
+                else:
+                    notice = f"Enter a beacon row 1..{min(24, len(matched))}."
+                continue
 
             target_h = None
             rows = (data or {}).get("history") or []
@@ -3098,5 +3406,5 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
             else:
                 notice = "No superblock height to inspect."
         else:
-            notice = "Use 1-5, w (window), i <row|rank|height>, c <r1> <r2> (diff), p (CPID), r (refresh), or Enter."
+            notice = "Use 1-7, w (window), i <row|rank|height>, s/a (sort), f / (beacons), m (MRC/metric), p (CPID), r (refresh), or Enter."
 

@@ -10,12 +10,14 @@ Shared single source of truth for GTK 4 and Terminal TUI:
 
 import datetime
 import re
+import time
 
 from core import gridcoin_rpc
 from core.ssh_remote import redact_secrets
 
 _HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _HEX32_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+_GRC_ADDR_RE = re.compile(r"^[SRmn][A-Za-z0-9]{29,35}$")
 _DATE_RE = re.compile(
     r"^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?(?:Z| UTC)?$",
     re.IGNORECASE,
@@ -104,13 +106,14 @@ def parse_block_query(query):
       - Block height: `3400000`, `#3,400,000`, `0` -> `("height", int_height, "")`
       - 64-char hex (block hash or TxID) -> `("hash", lower_hex, "")`
       - 32-char hex CPID -> `("cpid", lower_cpid, "")`
+      - Gridcoin Base58 address (`S...`/`R...`/`m...`/`n...`) -> `("address", raw_addr, "")`
       - UTC Date/Time: `2026-12-25` or `2026-12-25 14:30` -> `("date", unix_ts, "")`
       - Keywords: `latest` / `tip` / `head` -> `("latest", None, "")`
       - Keywords: `superblock` / `sb` / `lastsb` -> `("superblock", None, "")`
     """
     raw = str(query if query is not None else "").strip()
     if not raw:
-        return None, None, "Enter a block height, 64-char hash/TxID, 32-char CPID, date (YYYY-MM-DD), 'latest', or 'superblock'."
+        return None, None, "Enter a block height, 64-char hash/TxID, 32-char CPID, GRC address, date (YYYY-MM-DD), 'latest', or 'superblock'."
     low = raw.lower()
     if low in ("latest", "tip", "head", "best"):
         return "latest", None, ""
@@ -120,6 +123,8 @@ def parse_block_query(query):
         return "hash", low, ""
     if _HEX32_RE.match(raw):
         return "cpid", low, ""
+    if _GRC_ADDR_RE.match(raw):
+        return "address", raw, ""
 
     dm = _DATE_RE.match(raw)
     if dm:
@@ -140,7 +145,7 @@ def parse_block_query(query):
             return None, None, "Block height must be >= 0."
         return "height", h, ""
 
-    return None, None, "Invalid query. Use height, 64-char hash/TxID, 32-char CPID, YYYY-MM-DD date, 'latest', or 'superblock'."
+    return None, None, "Invalid query. Use height, 64-char hash/TxID, 32-char CPID, GRC address, YYYY-MM-DD date, 'latest', or 'superblock'."
 
 
 def find_block_by_timestamp(node_cfg, target_ts, timeout=12.0):
@@ -434,10 +439,42 @@ def lookup_transaction(node_cfg, txid, timeout=10.0):
     return None, (err_raw or "Transaction not found.") + hint
 
 
+def extract_tx_cpids(tx_summary):
+    """Return unique valid 32-char hex CPIDs found inside a decoded transaction's contracts."""
+    if not isinstance(tx_summary, dict):
+        return []
+    found = []
+    seen = set()
+
+    def _check(v):
+        s = str(v or "").strip().lower()
+        if _HEX32_RE.match(s) and s not in seen:
+            seen.add(s)
+            found.append(s)
+
+    for c in (tx_summary.get("contracts") or []):
+        if not isinstance(c, dict):
+            continue
+        raw_c = c.get("raw") if isinstance(c.get("raw"), dict) else c
+        body = raw_c.get("body") if isinstance(raw_c.get("body"), dict) else raw_c
+        for src in (raw_c, body):
+            for k in ("cpid", "CPID", "cpid_hash"):
+                if k in src:
+                    _check(src.get(k))
+            for v in src.values():
+                if isinstance(v, dict):
+                    for k in ("cpid", "CPID"):
+                        if k in v:
+                            _check(v.get(k))
+    return found
+
+
 def universal_lookup(node_cfg, query, timeout=12.0):
     """Unified explorer resolver: returns `(result_type, payload, err_str)`.
 
     `result_type` is one of: `"block"`, `"tx"`, `"cpid"`, or `None` on error.
+    Supports block height, 64-char hash/TxID, 32-char CPID, GRC address (via `beaconreport`),
+    UTC date (`YYYY-MM-DD`), `'latest'`, or `'superblock'`.
     """
     kind, val, perr = parse_block_query(query)
     if perr:
@@ -445,6 +482,17 @@ def universal_lookup(node_cfg, query, timeout=12.0):
     if kind == "cpid":
         data, err = fetch_cpid_inspection(node_cfg, val, lookback=30, timeout=timeout)
         return ("cpid", data, "") if (data and not err) else (None, None, err)
+    if kind == "address":
+        cpid, b_entry, aerr = resolve_address_to_cpid(node_cfg, val, timeout=timeout)
+        if aerr or not cpid:
+            return None, None, aerr or f"No beacon linked to Gridcoin address {val}."
+        data, err = fetch_cpid_inspection(node_cfg, cpid, lookback=30, timeout=timeout)
+        if data and not err:
+            data["resolved_from_address"] = val
+            if isinstance(b_entry, dict):
+                data["resolved_beacon"] = b_entry
+            return "cpid", data, ""
+        return None, None, err or f"Failed to inspect resolved CPID {cpid}."
     if kind == "hash":
         blk, berr = lookup_block(node_cfg, val, timeout=timeout)
         if blk and not berr:
@@ -637,6 +685,7 @@ def fetch_cpid_inspection(node_cfg, cpid, lookback=30, timeout=12.0):
         "mag_avg": round(sum(mags) / len(mags), 2) if mags else 0.0,
         "mag_window_delta": mag_delta_win,
         "trend": mag_trend,
+        "mrc_summary": None,
         "raw": {
             "cpid": c,
             "beaconstatus": b_raw if b_raw is not None else {},
@@ -1939,3 +1988,309 @@ def fetch_project_history(node_cfg, project_name, lookback=30, user_rac=0.0, tim
         return None, "Daemon did not return superblock contract history."
     data = analyze_project_history(sb_list, project_name, user_rac=user_rac)
     return data, ""
+
+
+# ---------------------------------------------------------------------------
+# Sortable Projects Helper (Shared by GTK 4 & TUI)
+# ---------------------------------------------------------------------------
+
+PROJECT_SORT_KEYS = (
+    ("user_mag", "Your Mag"),
+    ("total_rac", "Total RAC"),
+    ("avg_rac", "Avg RAC"),
+    ("cpid_count", "CPIDs"),
+    ("rac_per_1_mag", "RAC/1Mag"),
+    ("user_share_pct", "Share"),
+    ("name", "Project"),
+    ("status", "Status"),
+)
+
+
+def sort_projects(projects, sort_key="user_mag", ascending=False):
+    """Return a newly sorted list of project rows by `sort_key` and direction."""
+    rows = list(projects or [])
+    k = str(sort_key or "user_mag")
+    if k in ("name", "display_name", "status"):
+        def _txt_key(r):
+            if k == "status":
+                return (str(r.get("status") or "").lower(), str(r.get("display_name") or r.get("name") or "").lower())
+            return (str(r.get("display_name") or r.get("name") or "").lower(),)
+        rows.sort(key=_txt_key, reverse=(not ascending))
+        return rows
+
+    def _num_key(r):
+        v = _safe_float(r.get(k), 0.0)
+        return (v, str(r.get("display_name") or r.get("name") or "").lower())
+
+    rows.sort(key=_num_key, reverse=(not ascending))
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Network Beacons Explorer & GRC Address -> CPID Resolver (`beaconreport`)
+# ---------------------------------------------------------------------------
+
+def parse_beacon_report(raw_beacons, now_ts=None):
+    """Parse real `beaconreport` list into normalized rows, summary KPIs & address/CPID indexes."""
+    now = int(now_ts) if now_ts is not None else int(time.time())
+    items = raw_beacons if isinstance(raw_beacons, list) else []
+    rows = []
+    by_addr = {}
+    by_addr_low = {}
+    by_cpid = {}
+    cnt_active = 0
+    cnt_pending = 0
+    cnt_other = 0
+    cnt_expiring = 0
+    cnt_recent_30d = 0
+
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        cpid = str(entry.get("cpid") or "").strip().lower()
+        addr = str(entry.get("address") or "").strip()
+        if not cpid and not addr:
+            continue
+        ts = _safe_int(entry.get("timestamp"), 0)
+        st_text = str(entry.get("status_text") or entry.get("status") or "Unknown").strip()
+        st_low = st_text.lower()
+        age_days = round(max(0.0, (now - ts) / 86400.0), 1) if ts > 0 else None
+        days_left = round(180.0 - age_days, 1) if age_days is not None else None
+        is_active = "active" in st_low or entry.get("status") == 2
+        is_pending = "pend" in st_low or entry.get("status") == 1
+        # Flag expiring soon strictly for beacons approaching the 180-day renewal window (0 < left <= 30)
+        expiring_soon = bool(is_active and days_left is not None and 0.0 < days_left <= 30.0)
+        recent_30d = bool(age_days is not None and age_days <= 30.0)
+
+        if is_active:
+            cnt_active += 1
+        elif is_pending:
+            cnt_pending += 1
+        else:
+            cnt_other += 1
+        if expiring_soon:
+            cnt_expiring += 1
+        if recent_30d:
+            cnt_recent_30d += 1
+
+        row = {
+            "cpid": cpid,
+            "address": addr,
+            "timestamp": ts,
+            "registered_utc": gridcoin_rpc.fmt_timestamp(ts) if ts > 0 else "-",
+            "age_days": age_days,
+            "days_left": days_left,
+            "expiring_soon": expiring_soon,
+            "recent_30d": recent_30d,
+            "status_code": entry.get("status"),
+            "status_text": st_text,
+            "is_active": is_active,
+            "is_pending": is_pending,
+            "hash": str(entry.get("hash") or "").strip(),
+            "prev_beacon_hash": str(entry.get("prev_beacon_hash") or "").strip(),
+            "raw": entry,
+        }
+        rows.append(row)
+        if addr:
+            by_addr[addr] = row
+            by_addr_low[addr.lower()] = row
+        if cpid:
+            by_cpid[cpid] = row
+
+    # Sort newest beacons first so recent registrations & renewals are immediately visible
+    rows.sort(key=lambda r: (0 if r["is_pending"] else (1 if r["expiring_soon"] else 2), -(r["timestamp"] or 0), r["cpid"]))
+    return {
+        "total": len(rows),
+        "active": cnt_active,
+        "pending": cnt_pending,
+        "other": cnt_other,
+        "expiring_30d": cnt_expiring,
+        "recent_30d": cnt_recent_30d,
+        "beacons": rows,
+        "by_address": by_addr,
+        "by_address_lower": by_addr_low,
+        "by_cpid": by_cpid,
+    }
+
+
+def fetch_beacons_report(node_cfg, timeout=14.0):
+    """Fetch & parse live network beacons via `beaconreport`."""
+    try:
+        raw = gridcoin_rpc.rpc_call(node_cfg, "beaconreport", [], timeout=timeout)
+    except Exception as exc:
+        return None, redact_secrets(str(exc))
+    if not isinstance(raw, list):
+        return None, "Daemon did not return a beaconreport array."
+    return parse_beacon_report(raw), ""
+
+
+def resolve_address_to_cpid(node_cfg, address, timeout=12.0):
+    """Resolve a Gridcoin Base58 address (`S...`/`R...`/`m...`/`n...`) to its linked CPID via `beaconreport`."""
+    addr = str(address or "").strip()
+    if not addr:
+        return None, None, "Empty Gridcoin address."
+    rep, err = fetch_beacons_report(node_cfg, timeout=timeout)
+    if err or not rep:
+        return None, None, err or "Could not query beaconreport."
+    hit = rep["by_address"].get(addr) or rep["by_address_lower"].get(addr.lower())
+    if not hit or not hit.get("cpid"):
+        return None, None, f"No active/pending beacon found for address {addr}."
+    return hit["cpid"], hit, ""
+
+
+# ---------------------------------------------------------------------------
+# On-Chain Protocol Rules (`listprotocolentries`) + Network MRC Economics
+# ---------------------------------------------------------------------------
+
+_PROTOCOL_DESCRIPTIONS = {
+    "blockreward1": "Constant Block Reward (CBR) PoS subsidy per staked block (in Halfords / 1e8 = GRC).",
+    "magnitudeunit": "GRC earned per 1.0 Magnitude per day (exact on-chain rational fraction).",
+    "magnitudeweightfactor": "Weight multiplier applied to researcher Magnitude in PoS staking weight.",
+    "REQUIRE_TEAM_WHITELIST_MEMBERSHIP": "Whether BOINC crunchers must join a whitelisted team to earn rewards.",
+    "TEAM_WHITELIST": "Approved BOINC team names when team membership is required.",
+    "EXTERNAL_ADAPTER_PROJECTS": "Projects requiring an external stats adapter (e.g., Folding@home).",
+    "ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD": "Whether non-scraper nodes are permitted to download BOINC stats directly.",
+    "SCRAPER_MISBEHAVING_NODE_BANSCORE": "Banscore penalty applied to peers serving invalid scraper manifest data.",
+    "superblock_spacing": "Target spacing between consecutive superblocks.",
+}
+
+
+def _decode_protocol_value(key, raw_val):
+    """Decode rational fractions, Halford amounts, and team lists into human-friendly text."""
+    k = str(key or "").strip()
+    v = str(raw_val if raw_val is not None else "").strip()
+    if not v:
+        return "-", None
+
+    # Rational fraction like "103050/100000" or "618034/1000000"
+    if "/" in v and len(v.split("/")) == 2:
+        num_s, den_s = v.split("/", 1)
+        try:
+            num_v, den_v = float(num_s), float(den_s)
+            if den_v != 0:
+                dec = num_v / den_v
+                if k.lower() == "magnitudeunit":
+                    return f"{dec:.5f} GRC/Mag/day  ({v})", dec
+                return f"{dec:.6f}  ({v})", dec
+        except ValueError:
+            pass
+
+    # Block reward in Halfords (1 GRC = 100,000,000 Halfords)
+    if k.lower().startswith("blockreward") and v.isdigit():
+        iv = int(v)
+        if iv >= 1_000_000:
+            grc = iv / 1e8
+            return f"{grc:,.8f} GRC  (raw {iv:,})", grc
+        return f"{iv} GRC", float(iv)
+
+    # Team whitelist separated by <> or |
+    if k.upper() == "TEAM_WHITELIST":
+        primary = v.split("|", 1)[0]
+        teams = [t.strip() for t in primary.split("<>") if t.strip()]
+        if teams:
+            return f"{len(teams)} teams: {', '.join(teams[:6])}" + (f" (+{len(teams) - 6} more)" if len(teams) > 6 else ""), len(teams)
+
+    return v, None
+
+
+def parse_protocol_entries(raw):
+    """Parse real `listprotocolentries` JSON into active/deleted structured entries."""
+    if isinstance(raw, dict):
+        items = raw.get("current_protocol_entries")
+        if not isinstance(items, list):
+            items = []
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        items = []
+
+    entries = []
+    active_cnt = 0
+    deleted_cnt = 0
+    decoded_map = {}
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("protocol_entry_key") or item.get("key") or "").strip()
+        if not key:
+            continue
+        raw_val = str(item.get("protocol_entry_value") if item.get("protocol_entry_value") is not None else item.get("value", "")).strip()
+        status = str(item.get("protocol_entry_status") or item.get("status") or "Active").strip()
+        is_deleted = "delet" in status.lower()
+        if is_deleted:
+            deleted_cnt += 1
+        else:
+            active_cnt += 1
+        disp_val, num_val = _decode_protocol_value(key, raw_val)
+        ts = _safe_int(item.get("protocol_entry_timestamp"), 0)
+        time_str = str(item.get("protocol_entry_time") or (gridcoin_rpc.fmt_timestamp(ts) if ts > 0 else "-")).strip()
+        tx_hash = str(item.get("current_protocol_entry_tx_hash") or "").strip()
+        if tx_hash.lower() == "null":
+            tx_hash = ""
+        desc = _PROTOCOL_DESCRIPTIONS.get(key) or _PROTOCOL_DESCRIPTIONS.get(key.lower()) or "On-chain Gridcoin protocol governance directive."
+
+        row = {
+            "key": key,
+            "raw_value": raw_val,
+            "display_value": disp_val,
+            "numeric_value": num_val,
+            "status": status,
+            "is_deleted": is_deleted,
+            "timestamp": ts,
+            "time_utc": time_str,
+            "tx_hash": tx_hash,
+            "description": desc,
+            "raw": item,
+        }
+        entries.append(row)
+        if not is_deleted:
+            decoded_map[key] = row
+
+    entries.sort(key=lambda r: (1 if r["is_deleted"] else 0, r["key"].lower()))
+    return {
+        "total": len(entries),
+        "active_count": active_cnt,
+        "deleted_count": deleted_cnt,
+        "entries": entries,
+        "by_key": decoded_map,
+        "raw": raw if raw is not None else {},
+    }
+
+
+def fetch_protocol_rules(node_cfg, timeout=12.0):
+    """Fetch instant in-memory on-chain protocol rules (`listprotocolentries` + `getmininginfo`).
+
+    Note: Does NOT run unbounded `getmrcinfo '*'` automatically because scanning from V12 to tip
+    walks ~1.5M blocks on disk and can spike RAM/CPU on daemons.
+    """
+    from core import node_ops
+
+    calls = [
+        ("listprotocolentries", []),
+        ("getmininginfo", []),
+    ]
+    try:
+        res = gridcoin_rpc.rpc_batch(node_cfg, calls, timeout=timeout)
+    except Exception as exc:
+        return None, redact_secrets(str(exc))
+
+    proto_raw, err_p = res.get(0, (None, None))
+    mi_raw, err_m = res.get(1, (None, None))
+
+    if err_p and err_m:
+        return None, redact_secrets(str(err_p))
+
+    proto = parse_protocol_entries(proto_raw if not err_p else {})
+    mag_u = _extract_mag_unit(mi_raw)
+    return {
+        "protocol": proto,
+        "network_mrc": node_ops.normalize_mrc_info(None),
+        "magnitude_unit": mag_u,
+        "protocol_err": redact_secrets(str(err_p)) if err_p else "",
+        "mrc_err": "",
+        "raw": {
+            "listprotocolentries": proto_raw if proto_raw is not None else {},
+            "getmininginfo": mi_raw if isinstance(mi_raw, dict) else {},
+        },
+    }, ""

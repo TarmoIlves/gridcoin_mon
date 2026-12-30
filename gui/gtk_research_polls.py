@@ -81,7 +81,12 @@ class ResearchPanel(Gtk.Box):
         ss = r.get("sidestakes") if isinstance(r.get("sidestakes"), list) else []
         extra = ""
         if mrc.get("available"):
-            extra += f"  •  MRC Queue: {int(mrc.get('queue_count') or 0)}"
+            paid_c = int(mrc.get("total_mrcs_paid") or 0)
+            q_c = int(mrc.get("queue_count") or 0)
+            if paid_c > 0:
+                extra += f"  •  MRCs Paid: {paid_c}"
+            elif q_c > 0:
+                extra += f"  •  MRC Queue: {q_c}"
         if ss:
             tot_pct = sum(float(x.get("allocation_pct") or 0.0) for x in ss)
             extra += f"  •  Side-Stakes: {len(ss)} ({tot_pct:.1f}%)"

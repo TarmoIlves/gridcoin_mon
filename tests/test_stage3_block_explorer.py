@@ -542,6 +542,87 @@ class TestBlockExplorer(unittest.TestCase):
         )
         self.assertEqual(len(lines), 10)
 
+    def test_cross_links_beacons_address_lookup_and_protocol_rules(self):
+        # 1. Cross-link helpers: extract_tx_cpids & sort_projects
+        c_hex = "c278fd207274d2d56268648a671608c8"
+        tx_sum = {
+            "contracts": [
+                {"type": "beacon", "action": "add", "raw": {"type": "beacon", "body": {"cpid": c_hex}}},
+            ]
+        }
+        self.assertEqual(block_explorer.extract_tx_cpids(tx_sum), [c_hex])
+
+        projs = [
+            {"name": "b_proj", "display_name": "Beta", "status": "Active", "user_mag": 10.0, "total_rac": 200.0, "cpid_count": 50},
+            {"name": "a_proj", "display_name": "Alpha", "status": "Greylisted", "user_mag": 50.0, "total_rac": 100.0, "cpid_count": 10},
+        ]
+        by_rac = block_explorer.sort_projects(projs, "total_rac", ascending=False)
+        self.assertEqual(by_rac[0]["name"], "b_proj")
+        by_name = block_explorer.sort_projects(projs, "name", ascending=True)
+        self.assertEqual(by_name[0]["name"], "a_proj")
+
+        # 2. GRC address parsing (`S...` / `R...` / `m...`)
+        kind, val, err = block_explorer.parse_block_query("SEHES8Y7SatkdBdXM5o8gW2SCK4xnTbsQE")
+        self.assertEqual((kind, err), ("address", ""))
+        self.assertEqual(val, "SEHES8Y7SatkdBdXM5o8gW2SCK4xnTbsQE")
+        kind_r, _val_r, err_r = block_explorer.parse_block_query("RzaMp36UpjUsYQFsJqfPo879iRPh2x4AYW")
+        self.assertEqual((kind_r, err_r), ("address", ""))
+
+        # 3. Real `beaconreport` parsing
+        now = 1_800_000_000
+        raw_bcns = [
+            {"cpid": c_hex, "address": "SEHES8Y7SatkdBdXM5o8gW2SCK4xnTbsQE", "timestamp": now - 165 * 86400, "status": 2, "status_text": "Active"},
+            {"cpid": "a66205dc462f6f5a4a68a5464c6609f6", "address": "SCEjNFauy9Cj2vXZtjDGLZwPEN2Jsz4V2s", "timestamp": now - 2 * 86400, "status": 1, "status_text": "Pending"},
+            {"cpid": "5fbaac1b79529373d684c4f921807743", "address": "RzaMp36UpjUsYQFsJqfPo879iRPh2x4AYW", "timestamp": now - 400 * 86400, "status": 2, "status_text": "Active"},
+        ]
+        rep = block_explorer.parse_beacon_report(raw_bcns, now_ts=now)
+        self.assertEqual(rep["total"], 3)
+        self.assertEqual(rep["active"], 2)
+        self.assertEqual(rep["pending"], 1)
+        self.assertEqual(rep["expiring_30d"], 1)  # 165d -> 15d left <= 30d; 400d legacy active NOT falsely flagged
+        self.assertIn("SEHES8Y7SatkdBdXM5o8gW2SCK4xnTbsQE", rep["by_address"])
+
+        # 4. Real `listprotocolentries` parsing (rational fractions + Halfords + deleted)
+        proto_raw = {
+            "current_protocol_entries": [
+                {"protocol_entry_key": "magnitudeunit", "protocol_entry_value": "103050/100000", "protocol_entry_status": "Active", "protocol_entry_time": "2026-06-01 04:41:05 UTC", "current_protocol_entry_tx_hash": "a" * 64},
+                {"protocol_entry_key": "blockreward1", "protocol_entry_value": "7629373193", "protocol_entry_status": "Active", "protocol_entry_time": "2026-06-01 04:41:03 UTC", "current_protocol_entry_tx_hash": "b" * 64},
+                {"protocol_entry_key": "magnitudeweightfactor", "protocol_entry_value": "618034/1000000", "protocol_entry_status": "Active", "protocol_entry_time": "2026-06-01 04:41:38 UTC", "current_protocol_entry_tx_hash": "c" * 64},
+                {"protocol_entry_key": "TEAM_WHITELILST", "protocol_entry_value": "1", "protocol_entry_status": "Deleted", "protocol_entry_time": "2020-09-02 02:26:02 UTC", "current_protocol_entry_tx_hash": "d" * 64},
+            ]
+        }
+        parsed_p = block_explorer.parse_protocol_entries(proto_raw)
+        self.assertEqual(parsed_p["active_count"], 3)
+        self.assertEqual(parsed_p["deleted_count"], 1)
+        self.assertAlmostEqual(parsed_p["by_key"]["magnitudeunit"]["numeric_value"], 1.0305, places=4)
+        self.assertAlmostEqual(parsed_p["by_key"]["blockreward1"]["numeric_value"], 76.29373193, places=6)
+        self.assertAlmostEqual(parsed_p["by_key"]["magnitudeweightfactor"]["numeric_value"], 0.618034, places=6)
+
+        # 5. Demo mode end-to-end: GRC address -> CPID universal lookup, beacons report, protocol rules & MRC dashboard
+        from core import node_ops
+        demo_data.enable_demo_mode()
+        cfg = demo_data.get_demo_config()
+        main_node = cfg["nodes"][0]
+
+        rtype, payload, uerr = block_explorer.universal_lookup(main_node, "S6DemoMainWallet000000000000000001")
+        self.assertEqual(uerr, "")
+        self.assertEqual(rtype, "cpid")
+        self.assertEqual(payload["resolved_from_address"], "S6DemoMainWallet000000000000000001")
+
+        b_rep, berr = block_explorer.fetch_beacons_report(main_node)
+        self.assertEqual(berr, "")
+        self.assertGreaterEqual(b_rep["total"], 40)
+        self.assertGreater(b_rep["pending"], 0)
+        self.assertGreater(b_rep["expiring_30d"], 0)
+
+        p_res, perr = block_explorer.fetch_protocol_rules(main_node)
+        self.assertEqual(perr, "")
+        self.assertGreaterEqual(p_res["protocol"]["active_count"], 6)
+
+        m_dash, merr = node_ops.fetch_mrc_dashboard(main_node)
+        self.assertEqual(merr, "")
+        self.assertGreater(len(m_dash["calc"]["schedule"]), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -827,14 +827,147 @@ def demo_rpc_call(node_cfg, method, params=None):
             },
         }
     if m == "getmrcinfo":
-        if is_inv:
+        req_cpid = str(p[1]).strip() if len(p) >= 2 else ""
+        if req_cpid == "*":
+            return {
+                "total_mrcs_paid": 842,
+                "total_mrcs_fee_boosted": 19,
+                "mrc_total_research_rewards": 2_418_640.52000000,
+                "mrc_total_foundation_fees": 214_820.14560000,
+                "mrc_total_staker_fees": 53_705.03640000,
+                "mrc_total_net_paid_to_researchers": 2_150_115.33800000,
+                "mrc_total_calculated_minimum_fees": 267_910.18200000,
+                "mrc_total_fee_boost": 615.00000000,
+            }
+        if is_inv and not req_cpid:
             return {"error": "Investor mode"}
         return {
-            "cpid": cpid,
-            "research_subsidy": 184.60 if not is_test else 412.80,
-            "fee": 2.15,
-            "mrc_output_limit_reached": False,
-            "last_block_height": best - 4200,
+            "total_mrcs_paid": 6,
+            "total_mrcs_fee_boosted": 0,
+            "mrc_total_research_rewards": 12_480.25000000 if not is_test else 28_920.50000000,
+            "mrc_total_foundation_fees": 1_372.82750000 if not is_test else 3_181.25500000,
+            "mrc_total_staker_fees": 343.20687500 if not is_test else 795.31375000,
+            "mrc_total_net_paid_to_researchers": 10_764.21562500 if not is_test else 24_943.93125000,
+            "mrc_total_calculated_minimum_fees": 1_716.03437500 if not is_test else 3_976.56875000,
+            "mrc_total_fee_boost": 0.0,
+        }
+    if m == "beaconreport":
+        now = _now_int()
+        pfx = "m" if is_test else "S"
+        out = [
+            {
+                "cpid": cpid,
+                "address": "mvDemoTestWallet000000000000000001" if is_test else "S6DemoMainWallet000000000000000001",
+                "timestamp": now - 42 * 86400,
+                "hash": f"{cpid}{cpid}",
+                "prev_beacon_hash": "0" * 64,
+                "status": 2,
+                "status_text": "Active",
+            }
+        ]
+        # Deterministic realistic network beacons (active, pending, recent & expiring <=30d)
+        b58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+        for idx in range(1, 45):
+            c_hex = f"{(idx * 2654435761) & 0xffffffff:08x}{(idx * 1013904223) & 0xffffffff:08x}{(idx * 1664525) & 0xffffffff:08x}{idx:08x}"
+            addr_body = "".join(b58[(idx * 7 + j * 13) % len(b58)] for j in range(33))
+            if idx <= 3:
+                age_d = idx * 1
+                st_c, st_t = 1, "Pending"
+            elif idx <= 9:
+                age_d = 154 + (idx - 3) * 4  # 158..178d -> Expiring within 30d
+                st_c, st_t = 2, "Active"
+            elif idx <= 16:
+                age_d = 3 + (idx - 9) * 3  # Recent 6..24d
+                st_c, st_t = 2, "Active"
+            else:
+                age_d = 45 + (idx * 17) % 420
+                st_c, st_t = 2, "Active"
+            out.append({
+                "cpid": c_hex,
+                "address": f"{pfx}{addr_body}",
+                "timestamp": now - age_d * 86400,
+                "hash": f"{idx:064x}",
+                "prev_beacon_hash": f"{idx + 1000:064x}",
+                "status": st_c,
+                "status_text": st_t,
+            })
+        return out
+    if m == "listprotocolentries":
+        return {
+            "current_protocol_entries": [
+                {
+                    "protocol_entry_key": "ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD",
+                    "protocol_entry_value": "false",
+                    "current_protocol_entry_tx_hash": "90282b58f9dfa2163171ddca0a6b0f2bcc381a46750fc9461663104bcb2bba0a",
+                    "previous_protocol_entry_tx_hash": "8b5177c991abe98184753ab143793346f1ae575b813f4ec40d9637a6f5c6d89b",
+                    "protocol_entry_timestamp": 1689331707,
+                    "protocol_entry_time": "2023-07-14 10:48:27 UTC",
+                    "protocol_entry_status": "Active",
+                },
+                {
+                    "protocol_entry_key": "EXTERNAL_ADAPTER_PROJECTS",
+                    "protocol_entry_value": "folding@home",
+                    "current_protocol_entry_tx_hash": "e7941efbb1027387a859e0735c9114470a2a0b4c9abc0490d7b59ebab470b068",
+                    "previous_protocol_entry_tx_hash": "3348ed93f440b90ccc6993c40b998e1b74c025233163b9374542789dae3dfa1d",
+                    "protocol_entry_timestamp": 1704864027,
+                    "protocol_entry_time": "2024-01-10 05:20:27 UTC",
+                    "protocol_entry_status": "Active",
+                },
+                {
+                    "protocol_entry_key": "REQUIRE_TEAM_WHITELIST_MEMBERSHIP",
+                    "protocol_entry_value": "false",
+                    "current_protocol_entry_tx_hash": "cdcfb01965b3b88e313e71ccf98dfcbba3821ebf04a8cdd31e9ff0888d1aa94b",
+                    "previous_protocol_entry_tx_hash": "c1e7d087c71aa1097640b5378026f184ebb350f740ffa47c1d1fa3b8520f30d3",
+                    "protocol_entry_timestamp": 1704863756,
+                    "protocol_entry_time": "2024-01-10 05:15:56 UTC",
+                    "protocol_entry_status": "Active",
+                },
+                {
+                    "protocol_entry_key": "SCRAPER_MISBEHAVING_NODE_BANSCORE",
+                    "protocol_entry_value": "20",
+                    "current_protocol_entry_tx_hash": "d9df7ae822080b2d45fc29a1fd9f99671fabbe8a26c364a25654f7bc181fbfd1",
+                    "previous_protocol_entry_tx_hash": "e0030e3e647496f2c29b6ba25fd1a78c524668f800ad97b3b2d22b2fb972abd9",
+                    "protocol_entry_timestamp": 1704863846,
+                    "protocol_entry_time": "2024-01-10 05:17:26 UTC",
+                    "protocol_entry_status": "Active",
+                },
+                {
+                    "protocol_entry_key": "TEAM_WHITELIST",
+                    "protocol_entry_value": "Gridcoin<>The Final Front Ear<>GPU Users Group<>UK BOINC Team<>Rechenkraft.net<>Pesulappu",
+                    "current_protocol_entry_tx_hash": "863aeffa25a89b0bb8973b0ebadbce57da2b1d1003279a122461242ef2c9cd8b",
+                    "previous_protocol_entry_tx_hash": "cea5a8ccdb1800893b372365a5f4257d0d7d6eefe4cc5be6b20c617e45aa08e7",
+                    "protocol_entry_timestamp": 1704864066,
+                    "protocol_entry_time": "2024-01-10 05:21:06 UTC",
+                    "protocol_entry_status": "Active",
+                },
+                {
+                    "protocol_entry_key": "blockreward1",
+                    "protocol_entry_value": "7629373193",
+                    "current_protocol_entry_tx_hash": "6c578ee5f26887528e1ff19ea1b1fd5f0955813a7b5a3e2d47fce5d9c98639a3",
+                    "previous_protocol_entry_tx_hash": "null",
+                    "protocol_entry_timestamp": 1780288863,
+                    "protocol_entry_time": "2026-06-01 04:41:03 UTC",
+                    "protocol_entry_status": "Active",
+                },
+                {
+                    "protocol_entry_key": "magnitudeunit",
+                    "protocol_entry_value": "103050/100000",
+                    "current_protocol_entry_tx_hash": "a343a7de035314a697697a41754963945fd0af0160f4caa277212f2f258ec69e",
+                    "previous_protocol_entry_tx_hash": "null",
+                    "protocol_entry_timestamp": 1780288865,
+                    "protocol_entry_time": "2026-06-01 04:41:05 UTC",
+                    "protocol_entry_status": "Active",
+                },
+                {
+                    "protocol_entry_key": "magnitudeweightfactor",
+                    "protocol_entry_value": "618034/1000000",
+                    "current_protocol_entry_tx_hash": "136cb7578c1c81a7cbc130d7fb8f38c242ab68db0b121cd0daae4f89a94ede03",
+                    "previous_protocol_entry_tx_hash": "null",
+                    "protocol_entry_timestamp": 1780288898,
+                    "protocol_entry_time": "2026-06-01 04:41:38 UTC",
+                    "protocol_entry_status": "Active",
+                },
+            ]
         }
     if m == "listsidestakes":
         return [
@@ -847,8 +980,8 @@ def demo_rpc_call(node_cfg, method, params=None):
             "CPID": cpid,
             "Magnitude (Last Superblock)": mag,
             "Current Magnitude Unit": mag_unit,
-            "Owed": 184.60 if not is_test else 412.80,
-            "Accrual Days": 5.2,
+            "Owed": 872.40 if not is_test else 1948.60,
+            "Accrual Days": 24.5,
             "Expected Earnings (Daily)": round(mag * mag_unit, 4),
             "Expected Earnings (14 days)": round(mag * mag_unit * 14.0, 4),
             "Lifetime Research Paid": 28_450.50 if not is_test else 64_120.0,

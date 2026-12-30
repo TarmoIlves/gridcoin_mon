@@ -104,7 +104,89 @@ class TestNodeOps(unittest.TestCase):
             ok, res = node_ops.create_mrc_request(node, fee="2.5", dry_run=False)
             self.assertTrue(ok)
             self.assertEqual(res["mrc_txid"], "deadbeef")
-            m_rpc.assert_called_once_with(node, "createmrcrequest", [False, 2.5], timeout=12.0)
+            # Official Gridcoin 5.4/5.5 signature: createmrcrequest ( dry_run force fee )
+            m_rpc.assert_called_once_with(node, "createmrcrequest", [False, False, 2.5], timeout=12.0)
+
+        # Real Gridcoin 5.5.1 `getmrcinfo` schema normalization
+        real_mrc = node_ops.normalize_mrc_info({
+            "total_mrcs_paid": 6,
+            "total_mrcs_fee_boosted": 0,
+            "mrc_total_research_rewards": 38822.1962538,
+            "mrc_total_foundation_fees": 4278.4332608,
+            "mrc_total_staker_fees": 1069.60831524,
+            "mrc_total_net_paid_to_researchers": 33474.15467776,
+            "mrc_total_calculated_minimum_fees": 5348.04157604,
+            "mrc_total_fee_boost": 0.0,
+        })
+        self.assertTrue(real_mrc["available"])
+        self.assertEqual(real_mrc["total_mrcs_paid"], 6)
+        self.assertAlmostEqual(real_mrc["total_foundation_fees"], 4278.4332608, places=5)
+        self.assertAlmostEqual(real_mrc["total_staker_fees"], 1069.60831524, places=5)
+        self.assertAlmostEqual(real_mrc["avg_fee_pct"], 13.78, places=2)
+
+        # GridcoinStats-style MRC fee & wait-savings calculator
+        # 1) Locked (< 14 days)
+        c_lock = node_ops.compute_mrc_fee_schedule(pending_reward=500.0, accrual_days=8.0, magnitude=200.0, magnitude_unit=0.25)
+        self.assertFalse(c_lock["eligible_now"])
+        self.assertAlmostEqual(c_lock["days_until_eligible"], 6.0)
+        self.assertEqual(c_lock["today"]["fee_pct"], 100.0)
+        self.assertEqual(c_lock["today"]["net_grc"], 0.0)
+        unlock_row = next(r for r in c_lock["schedule"] if "Unlock" in r["label"])
+        self.assertTrue(unlock_row["eligible"])
+        self.assertAlmostEqual(unlock_row["fee_pct"], 40.0, places=1)
+
+        # 2) Exact 14 days -> 40.0% fee, 80% Foundation / 20% Staker
+        c_14 = node_ops.compute_mrc_fee_schedule(pending_reward=1000.0, accrual_days=14.0, magnitude=100.0, magnitude_unit=0.25)
+        self.assertTrue(c_14["eligible_now"])
+        self.assertAlmostEqual(c_14["today"]["fee_pct"], 40.0, places=2)
+        self.assertAlmostEqual(c_14["today"]["fee_grc"], 400.0, places=2)
+        self.assertAlmostEqual(c_14["today"]["foundation_fee"], 320.0, places=2)
+        self.assertAlmostEqual(c_14["today"]["staker_fee"], 80.0, places=2)
+        self.assertAlmostEqual(c_14["today"]["net_grc"], 600.0, places=2)
+        # +14d (age 28d) -> 20.0% fee (drops 20%, saves 200 GRC on current 1000 GRC balance)
+        r_p14 = next(r for r in c_14["schedule"] if r["label"] == "+14d")
+        self.assertAlmostEqual(r_p14["fee_pct"], 20.0, places=2)
+        self.assertAlmostEqual(r_p14["saved_on_current_grc"], 200.0, places=2)
+
+        # 3) 180 days -> ~3.11% fee
+        c_180 = node_ops.compute_mrc_fee_schedule(pending_reward=5000.0, accrual_days=180.0, magnitude=100.0, magnitude_unit=0.25)
+        self.assertAlmostEqual(c_180["today"]["fee_pct"], 3.11, places=2)
+
+        # 4) Exact last stake / MRC payout timestamp extraction & skipping zero fields
+        now_t = 1_800_000_000
+        txs_sample = [
+            {"category": "send", "time": now_t - 1 * 86400, "confirmations": 100},
+            {"category": "orphan", "time": now_t - 2 * 86400, "confirmations": -1},
+            {"category": "generate", "time": now_t - 19 * 86400, "confirmations": 12000},
+            {"category": "generate", "time": now_t - 45 * 86400, "confirmations": 30000},
+        ]
+        ts_hit, src_hit = node_ops._extract_last_payout_ts(txs_sample, None, {}, now_ts=now_t)
+        self.assertEqual(ts_hit, now_t - 19 * 86400)
+        self.assertIn("stake", src_hit)
+
+        batch_live = {
+            0: ({"Magnitude Unit": 1.0305, "current_magnitude": 150.0, "BoincRewardPending": 0.0, "pending_reward": 2150.0}, None),
+            1: ({"BoincRewardPending": 0.0}, None),
+            2: (txs_sample, None),
+            3: (None, "Method not found"),
+        }
+        with mock.patch("core.gridcoin_rpc.rpc_batch", return_value=batch_live), \
+             mock.patch("core.node_ops.time.time", return_value=float(now_t)):
+            dash, derr = node_ops.fetch_mrc_dashboard(node)
+        self.assertEqual(derr, "")
+        self.assertAlmostEqual(dash["calc"]["pending_reward"], 2150.0)
+        self.assertAlmostEqual(dash["calc"]["accrual_days"], 19.0, places=1)
+        self.assertAlmostEqual(dash["calc"]["magnitude"], 150.0)
+        self.assertTrue(dash["calc"]["eligible_now"])
+
+        # Bounded opt-in 7-day MRC stats uses explicit low_height/high_height (never unbounded V12 scan)
+        with mock.patch("core.gridcoin_rpc.rpc_call", side_effect=[4_176_500, {"total_mrcs_paid": 3}]) as m_b:
+            info7, low_h, err7 = node_ops.fetch_recent_mrc_stats(node, cpid="*", lookback_days=7)
+        self.assertEqual(err7, "")
+        self.assertEqual(low_h, 4_176_500 - 7 * 960)
+        self.assertEqual(info7["total_mrcs_paid"], 3)
+        self.assertEqual(m_b.call_args_list[1][0][1], "getmrcinfo")
+        self.assertEqual(m_b.call_args_list[1][0][2], [False, "*", 4_176_500 - 7 * 960, 4_176_500])
 
         ok_bad, err_bad = node_ops.create_mrc_request(node, fee="-1")
         self.assertFalse(ok_bad)
