@@ -420,7 +420,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
 
     def _cycle_theme(self):
         names = list(PRESET_THEMES.keys())
-        cur = self.cfg.get("theme", {}).get("preset", "Xed Cobalt")
+        cur = self.cfg.get("theme", {}).get("preset", "Gridcoin")
         nxt = names[(names.index(cur) + 1) % len(names)] if cur in names else names[0]
         self.cfg["theme"] = {"preset": nxt, **PRESET_THEMES[nxt]}
         config_manager.save_config(self.cfg)

@@ -130,7 +130,7 @@ def prompt_settings(cfg):
             f"  [i] Refresh interval : {cfg.get('refresh_interval', 10)}s\n"
             f"  [b] Recent blocks    : {cfg.get('block_count', 25)}\n"
             f"  [l] debug.log lines  : {cfg.get('log_lines', 8)} (0 = hide)\n"
-            f"  [t] Theme preset     : {cfg.get('theme', {}).get('preset', 'Xed Cobalt')}\n"
+            f"  [t] Theme preset     : {cfg.get('theme', {}).get('preset', 'Gridcoin')}\n"
             f"  [w] Safety alerts    : Unlocked={'ON' if cfg.get('alert_fully_unlocked', True) else 'OFF'} | "
             f"Beacon<14d={'ON' if cfg.get('alert_beacon_expiring', True) else 'OFF'} | "
             f"Pending>={float(cfg.get('alert_pending_threshold', 500.0)):,.0f} GRC\n"
@@ -237,7 +237,7 @@ def _prompt_theme_picker(cfg):
     while True:
         _clear_screen()
         th = cfg.get("theme") or {}
-        cur = th.get("preset", "Xed Cobalt")
+        cur = th.get("preset", "Gridcoin")
         print(f"{BOLD}{BRIGHT_CYAN}COLOR THEME PRESETS — LIVE PREVIEW{RESET}\n")
         for idx, pname in enumerate(names, 1):
             spec = PRESET_THEMES[pname]
@@ -245,8 +245,8 @@ def _prompt_theme_picker(cfg):
             strip = _preview_strip(spec["bg_hex"], spec["accent_hex"], pname)
             print(f"  {mark} [{idx}] {strip}  {GRAY}{spec['bg_hex']} / {spec['accent_hex']}{RESET}")
         c_mark = f"{BRIGHT_GREEN}▸{RESET}" if cur == "Custom" else " "
-        c_bg = th.get("bg_hex", "#001b33")
-        c_ac = th.get("accent_hex", "#00d7ff")
+        c_bg = th.get("bg_hex", "#160d29")
+        c_ac = th.get("accent_hex", "#b08cff")
         print(f"  {c_mark} [c] {_preview_strip(c_bg, c_ac, 'Custom')}  {GRAY}{c_bg} / {c_ac}{RESET}")
 
         try:

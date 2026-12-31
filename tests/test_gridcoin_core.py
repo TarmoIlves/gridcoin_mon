@@ -65,6 +65,18 @@ class TestConfigAndSecurity(unittest.TestCase):
         with self.assertRaises(ValueError):
             gridcoin_rpc._http_json_rpc("192.168.1.50", 15715, "u", "p", {"method": "getinfo"})
 
+    def test_default_gridcoin_official_theme(self):
+        from core import themes
+        self.assertEqual(themes.DEFAULT_THEME_NAME, "Gridcoin")
+        self.assertIn("Gridcoin", themes.PRESET_THEMES)
+        self.assertIn("Xed Cobalt", themes.PRESET_THEMES)
+        self.assertEqual(config_manager.DEFAULT_CONFIG["theme"]["preset"], "Gridcoin")
+        self.assertEqual(themes.resolve_theme({}), themes.PRESET_THEMES["Gridcoin"])
+        self.assertEqual(
+            themes.resolve_theme({"theme": {"preset": "Xed Cobalt"}}),
+            themes.PRESET_THEMES["Xed Cobalt"],
+        )
+
 
 class TestGridcoinRpcAndLogs(unittest.TestCase):
     def test_local_cookie_and_conf_discovery(self):

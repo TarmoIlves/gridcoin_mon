@@ -41,7 +41,7 @@ SHORTCUT_SECTIONS = [
         ("Copy / Save", "Copy visible debug.log lines or export to a text file"),
     ]),
     ("Appearance & Settings", [
-        ("t", "Cycle color theme preset live (Xed Cobalt, Dracula, Nord, Gruvbox, Matrix)"),
+        ("t", "Cycle color theme preset live (Gridcoin, Xed Cobalt, Dracula, Nord, Gruvbox, Matrix)"),
         ("Ctrl+, / s", "Open Settings & Node / SSH Tunnel / Testnet configuration"),
         ("? / F1", "Open Help & Shortcuts"),
         ("q / Ctrl+Q", "Quit (cleanly closes all SSH tunnels and ControlMaster sockets)"),

@@ -127,9 +127,9 @@ def get_demo_config():
             {"label": "Testnet Faucet Return", "address": "mvDemoTestnetReturn000000000000003", "network": "testnet", "notes": "Testnet faucet"},
         ],
         "theme": {
-            "preset": "Xed Cobalt",
-            "bg_hex": "#001b33",
-            "accent_hex": "#00d7ff",
+            "preset": "Gridcoin",
+            "bg_hex": "#160d29",
+            "accent_hex": "#b08cff",
         },
     }
 

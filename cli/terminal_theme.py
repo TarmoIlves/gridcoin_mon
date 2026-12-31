@@ -38,9 +38,9 @@ def paint_bg(text, bg_ansi):
 def get_ansi_palette(cfg):
     th = resolve_theme(cfg)
     if supports_truecolor():
-        ar, ag, ab = hex_to_rgb(th["accent_hex"], (0, 215, 55))
+        ar, ag, ab = hex_to_rgb(th["accent_hex"], (176, 140, 255))
         accent = f"\033[38;2;{ar};{ag};{ab}m"
-        br, bg, bb = hex_to_rgb(th["bg_hex"], (0, 27, 51))
+        br, bg, bb = hex_to_rgb(th["bg_hex"], (22, 13, 41))
         bg_ansi = f"\033[48;2;{br};{bg};{bb}m"
         alt_bg = f"\033[48;2;{min(255, br + 10)};{min(255, bg + 12)};{min(255, bb + 16)}m"
     else:

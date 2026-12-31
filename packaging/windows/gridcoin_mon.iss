@@ -1,7 +1,7 @@
 ; Inno Setup 6 installer script for Gridcoin Monitor (Windows x64)
 
 #ifndef AppVersion
-  #define AppVersion "0.9.4"
+  #define AppVersion "1.0.0"
 #endif
 
 #define AppName "Gridcoin Monitor"

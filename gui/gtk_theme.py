@@ -1,6 +1,6 @@
 """Dynamic GTK 4 CSS theme generator and popup styling helpers (matching boinc_mon visual style)."""
 
-from core.themes import PRESET_THEMES, resolve_theme
+from core.themes import DEFAULT_ACCENT_HEX, DEFAULT_BG_HEX, PRESET_THEMES, resolve_theme
 
 MIN_UI_FONT_SCALE = 80
 MAX_UI_FONT_SCALE = 200
@@ -109,8 +109,8 @@ def style_dialog_window(dialog, parent=None):
 
 
 def build_css(
-    bg_hex="#001b33",
-    accent_hex="#00d7ff",
+    bg_hex=DEFAULT_BG_HEX,
+    accent_hex=DEFAULT_ACCENT_HEX,
     ui_font_scale=DEFAULT_UI_FONT_SCALE,
     log_font_size=DEFAULT_LOG_FONT_SIZE,
 ):

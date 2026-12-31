@@ -313,7 +313,7 @@ class SettingsDialog(Gtk.Window):
 
         preset_names = list(PRESET_THEMES.keys()) + ["Custom"]
         th_cfg = self._cfg.get("theme", {})
-        cur_preset = th_cfg.get("preset", "Xed Cobalt")
+        cur_preset = th_cfg.get("preset", "Gridcoin")
         self._preset_names = preset_names
 
         lbl_sw = Gtk.Label(label="COLOR THEME PRESETS (CLICK TO PREVIEW)", xalign=0)
@@ -326,7 +326,7 @@ class SettingsDialog(Gtk.Window):
             homogeneous=True,
             column_spacing=8,
             row_spacing=8,
-            max_children_per_line=3,
+            max_children_per_line=4,
         )
         self._preset_buttons = {}
         self._preset_swatches = {}
@@ -335,8 +335,8 @@ class SettingsDialog(Gtk.Window):
         if cur_preset in preset_names:
             self.dd_preset.set_selected(preset_names.index(cur_preset))
 
-        self.e_bg = Gtk.Entry(text=th_cfg.get("bg_hex", "#001b33"))
-        self.e_acc = Gtk.Entry(text=th_cfg.get("accent_hex", "#00d7ff"))
+        self.e_bg = Gtk.Entry(text=th_cfg.get("bg_hex", "#160d29"))
+        self.e_acc = Gtk.Entry(text=th_cfg.get("accent_hex", "#b08cff"))
         self._preview_area = Gtk.DrawingArea(hexpand=True, vexpand=True)
         self._preview_area.set_content_height(195)
 
@@ -347,8 +347,8 @@ class SettingsDialog(Gtk.Window):
                 w_p,
                 h_p,
                 sel_nm,
-                self.e_bg.get_text().strip() or "#001b33",
-                self.e_acc.get_text().strip() or "#00d7ff",
+                self.e_bg.get_text().strip() or "#160d29",
+                self.e_acc.get_text().strip() or "#b08cff",
             )
 
         self._preview_area.set_draw_func(_draw_live_preview)

@@ -155,9 +155,9 @@ DEFAULT_CONFIG = {
     "alert_sync_stalled": True,
     "address_book": [],
     "theme": {
-        "preset": "Xed Cobalt",
-        "bg_hex": "#001b33",
-        "accent_hex": "#00d7ff",
+        "preset": "Gridcoin",
+        "bg_hex": "#160d29",
+        "accent_hex": "#b08cff",
     },
 }
 
