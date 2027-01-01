@@ -3,9 +3,12 @@
 [![CI](https://github.com/TarmoIlves/gridcoin_mon/actions/workflows/ci.yml/badge.svg)](https://github.com/TarmoIlves/gridcoin_mon/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
+[![Website & Manual](https://img.shields.io/badge/Docs-projects.tarmoilves.eu-b08cff)](https://projects.tarmoilves.eu/gridcoin/manual/)
 
 A fast, zero-pip-dependency **GTK 4 Desktop GUI** (`gridcoin-gtk`) and **interactive Terminal TUI** (`gridcoin-watch`) for monitoring and controlling local and remote headless `gridcoinresearchd` daemons — with full **Mainnet + Testnet** side-by-side support, **1:1 feature parity**, **100% on-chain analytics**, and **mandatory encrypted OpenSSH tunneling** for remote nodes.
 
+> 🌐 **Website & Gallery:** [projects.tarmoilves.eu/gridcoin](https://projects.tarmoilves.eu/gridcoin/) &middot; 📖 **Full User Manual:** [projects.tarmoilves.eu/gridcoin/manual](https://projects.tarmoilves.eu/gridcoin/manual/) &middot; 📦 **APT Repository:** [projects.tarmoilves.eu/apt](https://projects.tarmoilves.eu/apt/)
+>
 > Sibling project to [BOINC Monitor (`boinc_mon`)](https://github.com/TarmoIlves/boinc_mon).
 
 ---
