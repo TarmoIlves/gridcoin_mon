@@ -16,6 +16,7 @@ from cli.terminal_dialogs import (
     prompt_banned_peers,
     prompt_beacon_status,
     prompt_block_explorer,
+    prompt_chain_feed,
     prompt_conf_editor,
     prompt_create_poll,
     prompt_export_transactions,
@@ -550,6 +551,13 @@ def main():
                 is_test = bool(((snap or {}).get("summary") or {}).get("is_testnet")) or node.get("network") == "testnet"
                 term.leave()
                 prompt_network_health(node, is_testnet=is_test, summary=(snap or {}).get("summary", {}))
+                term.enter()
+                last_frame = ""
+            elif action == "CHAIN_FEED":
+                node, _ = active_node()
+                is_test = bool(((snap or {}).get("summary") or {}).get("is_testnet")) or node.get("network") == "testnet"
+                term.leave()
+                prompt_chain_feed(node, is_testnet=is_test, summary=(snap or {}).get("summary", {}))
                 term.enter()
                 last_frame = ""
             elif action == "WALLET_BEACON":

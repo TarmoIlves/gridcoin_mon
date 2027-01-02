@@ -254,11 +254,46 @@ def _attach_demo_decoded_txs(blk, is_test):
             })
         else:
             contracts = []
-            if (h_int % 8) == 0:
+            rem = h_int % 36
+            if rem == 0:
+                contracts.append({
+                    "type": "mrc",
+                    "action": "add",
+                    "body": {
+                        "cpid": DEMO_CPID_TEST if is_test else DEMO_CPID_MAIN,
+                        "research_subsidy": 412.5,
+                        "fee": 57.75,
+                    },
+                })
+            elif rem == 4:
+                contracts.append({
+                    "type": "beacon",
+                    "action": "add",
+                    "body": {"cpid": f"{'77' if is_test else '55'}{h_int % 90:030x}", "address": dest},
+                })
+            elif rem == 8:
                 contracts.append({
                     "type": "vote",
                     "action": "add",
                     "body": {"title": "Whitelist Project Renewal: MilkyWay@home", "value": "Yes"},
+                })
+            elif rem == 12:
+                contracts.append({
+                    "type": "poll",
+                    "action": "add",
+                    "body": {"title": "Should Gridcoin update the MRC fee schedule?"},
+                })
+            elif rem == 16:
+                contracts.append({
+                    "type": "protocol",
+                    "action": "add",
+                    "body": {"key": "magnitudeunit", "value": "25000/100000"},
+                })
+            elif rem == 20:
+                contracts.append({
+                    "type": "project",
+                    "action": "add",
+                    "body": {"name": "Einstein@Home", "status": "active"},
                 })
             decoded.append({
                 "txid": tid,
@@ -715,6 +750,17 @@ def demo_rpc_call(node_cfg, method, params=None):
             "initialblockdownload": False,
             "warnings": "",
         }
+    if m == "getinfo":
+        return {
+            "version": "v5.5.3.0-dev" if is_test else "v5.5.3.0",
+            "protocolversion": 180333 if is_test else 180332,
+            "blocks": best,
+            "moneysupply": 52_400_000.0 if is_test else 471_250_000.0,
+            "connections": 12 if is_test else 24,
+            "difficulty": {"proof-of-stake": 0.44 if is_test else 15.2},
+            "testnet": is_test,
+            "errors": "",
+        }
     if m == "getwalletinfo":
         return {
             "walletversion": 60000,
@@ -867,6 +913,65 @@ def demo_rpc_call(node_cfg, method, params=None):
             "synccheckpoint": f"{pfx}{cp_h:062x}",
             "height": cp_h,
             "timestamp": "2024-03-19 07:13:52 UTC",
+        }
+    if m == "getblockstats":
+        mode = int(p[0]) if p else 1
+        lb = max(10, int(p[1])) if len(p) >= 2 else 960
+        blks = min(lb, best) if mode == 1 else max(10, lb)
+        span_h = round(blks * 92.4 / 3600.0, 4)
+        pos_tot = round(blks * (10.0 if is_test else 76.2), 4)
+        res_tot = round(blks * (22.5 if is_test else 126.8), 4)
+        mint_tot = round(pos_tot + res_tot, 4)
+        boinc_blks = int(round(blks * 0.83))
+        empty_blks = int(round(blks * 0.67))
+        return {
+            "general": {
+                "blocks": blks,
+                "first_height": max(1, best - blks + 1),
+                "last_height": best,
+                "time_span_hour": span_h,
+                "min_blocksizek": 0.42,
+                "max_blocksizek": 48.2,
+                "min_posdiff": 0.31 if is_test else 8.1,
+                "max_posdiff": 0.64 if is_test else 23.4,
+            },
+            "counts": {
+                "block": blks,
+                "empty_block": empty_blks,
+                "transaction": int(round(blks * 0.42)),
+                "proof_of_stake": blks,
+                "boincreward": boinc_blks,
+                "super": 1 if blks >= 960 else 0,
+            },
+            "totals": {
+                "block": blks,
+                "research": res_tot,
+                "interest": pos_tot,
+                "mint": mint_tot,
+                "fees": round(blks * 0.0005, 4),
+                "blocksizek": round(blks * 0.82, 2),
+                "posdiff": round(blks * (0.45 if is_test else 15.2), 3),
+            },
+            "averages": {
+                "research": round(res_tot / max(1, boinc_blks), 4),
+                "interest": round(pos_tot / max(1, blks), 4),
+                "mint": round(mint_tot / max(1, blks), 4),
+                "fees": 0.0005,
+                "spacing_sec": 92.4,
+                "block_per_day": round(86400.0 / 92.4, 2),
+                "transaction": 1.28,
+                "blocksizek": 0.82,
+                "posdiff": 0.45 if is_test else 15.2,
+            },
+            "versions": {"v5.5.3.0": 0.68, "v5.5.1.0": 0.18, "v5.5.3.5": 0.08, "v5.5.2.0": 0.06},
+            "cpids": {
+                (DEMO_CPID_TEST if is_test else DEMO_CPID_MAIN): 0.19,
+                "NONCRUNCHER": 0.17,
+                ("77" if is_test else "55") + "0" * 29 + "1": 0.12,
+                ("77" if is_test else "55") + "0" * 29 + "2": 0.09,
+                ("77" if is_test else "55") + "0" * 29 + "3": 0.06,
+            },
+            "orgs": {"": 1.0},
         }
     if m == "superblockage":
         return {

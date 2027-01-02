@@ -189,6 +189,7 @@ def read_key(timeout=0.15):
         "D": "SIDESTAKES",
         "a": "PEER_ADD",
         "A": "ADDRESS_BOOK",
+        "c": "CHAIN_FEED",
         "C": "UTXO_HEALTH",
         "G": "STATISTICS",
         "g": "STATISTICS",

@@ -10,6 +10,7 @@ from cli.terminal_explorer import (
     prompt_project_inspector,
     prompt_superblock_analysis,
 )
+from cli.terminal_chain_feed import prompt_chain_feed
 from cli.terminal_mempool import prompt_mempool
 from cli.terminal_network_health import prompt_network_health
 from cli.terminal_ops import (
