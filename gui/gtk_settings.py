@@ -4,6 +4,7 @@ import copy
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gtk
 
 from core import config_manager, ssh_remote
@@ -484,10 +485,18 @@ class SettingsDialog(Gtk.Window):
         self.chk_al_stall.set_active(bool(self._cfg.get("alert_sync_stalled", True)))
         al_grid.attach(self.chk_al_stall, 0, 6, 2, 1)
 
-        self.sp_al_pend = Gtk.SpinButton.new_with_range(0, 1000000, 50)
+        pend_thresh_val = float(self._cfg.get("alert_pending_threshold", 500.0))
+        pend_enabled = bool(self._cfg.get("alert_pending_research", True)) and pend_thresh_val > 0.0
+        self.chk_al_pending = Gtk.CheckButton(
+            label="Alert when pending research reaches threshold (GRC):"
+        )
+        self.chk_al_pending.set_active(pend_enabled)
+        self.sp_al_pend = Gtk.SpinButton.new_with_range(1, 1000000, 50)
         self.sp_al_pend.set_digits(0)
-        self.sp_al_pend.set_value(float(self._cfg.get("alert_pending_threshold", 500.0)))
-        al_grid.attach(Gtk.Label(label="Pending Research Alert Threshold (GRC, 0 = off):", xalign=0), 0, 7, 1, 1)
+        self.sp_al_pend.set_value(pend_thresh_val if pend_thresh_val > 0.0 else 500.0)
+        self.sp_al_pend.set_sensitive(pend_enabled)
+        self.chk_al_pending.connect("toggled", lambda chk: self.sp_al_pend.set_sensitive(bool(chk.get_active())))
+        al_grid.attach(self.chk_al_pending, 0, 7, 1, 1)
         al_grid.attach(self.sp_al_pend, 1, 7, 1, 1)
 
         nb.append_page(al_grid, Gtk.Label(label="Alerts"))
@@ -674,6 +683,7 @@ class SettingsDialog(Gtk.Window):
         self._cfg["alert_zero_peers"] = bool(self.chk_al_peers.get_active())
         self._cfg["alert_node_offline"] = bool(self.chk_al_offline.get_active())
         self._cfg["alert_sync_stalled"] = bool(self.chk_al_stall.get_active())
+        self._cfg["alert_pending_research"] = bool(self.chk_al_pending.get_active())
         self._cfg["alert_pending_threshold"] = float(self.sp_al_pend.get_value())
 
         sel_preset = self._preset_names[self.dd_preset.get_selected()]

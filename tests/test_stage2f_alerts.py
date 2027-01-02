@@ -118,6 +118,12 @@ class TestWalletSafetyAlerts(unittest.TestCase):
         notif_ids = {n["id"] for n in notifs}
         self.assertIn("new_stake", notif_ids)
 
+        # Disabling `alert_pending_research` suppresses the alert while preserving threshold
+        cfg_muted = dict(cfg)
+        cfg_muted["alert_pending_research"] = False
+        act_m, _ = tr.evaluate(node, cfg_muted, True, s_warn, txs=tx2, now_ts=12550.0)
+        self.assertNotIn("pending_threshold", {a["id"] for a in act_m})
+
         # Online -> offline transition notifies once
         act_off, notifs_off = tr.evaluate(node, cfg, False, None, now_ts=12600.0)
         self.assertEqual(act_off[0]["id"], "node_offline")

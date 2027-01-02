@@ -117,6 +117,7 @@ def get_demo_config():
         "alert_fully_unlocked": True,
         "alert_beacon_expiring": True,
         "alert_new_stake": True,
+        "alert_pending_research": True,
         "alert_pending_threshold": 500.0,
         "alert_zero_peers": True,
         "alert_node_offline": True,

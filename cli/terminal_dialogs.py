@@ -163,6 +163,11 @@ def prompt_settings(cfg):
             )
             print(f"  [{idx}] {n.get('name', host)}  ({host}:{n.get('rpc_port', 15715)}, {n.get('network', 'mainnet')}, {mode})")
 
+        pend_str = (
+            "OFF"
+            if not cfg.get("alert_pending_research", True)
+            else f">={float(cfg.get('alert_pending_threshold', 500.0)):,.0f} GRC"
+        )
         print(
             f"\n{BOLD}Display & Log:{RESET}\n"
             f"  [i] Refresh interval : {cfg.get('refresh_interval', 10)}s\n"
@@ -171,7 +176,7 @@ def prompt_settings(cfg):
             f"  [t] Theme preset     : {cfg.get('theme', {}).get('preset', 'Gridcoin')}\n"
             f"  [w] Safety alerts    : Unlocked={'ON' if cfg.get('alert_fully_unlocked', True) else 'OFF'} | "
             f"Beacon<14d={'ON' if cfg.get('alert_beacon_expiring', True) else 'OFF'} | "
-            f"Pending>={float(cfg.get('alert_pending_threshold', 500.0)):,.0f} GRC\n"
+            f"Pending={pend_str}\n"
         )
         print(
             f"{GRAY}Commands: [a] Add node  [e <n>] Edit node  [d <n>] Delete node  [i/b/l/t/w] Settings  [Enter] Save & Back{RESET}"
@@ -321,6 +326,7 @@ def _prompt_alert_settings(cfg):
         ("4", "alert_zero_peers", "Warn when 0 P2P peers connected"),
         ("5", "alert_node_offline", "Alert when node goes offline"),
         ("6", "alert_sync_stalled", "Warn when block sync stalls"),
+        ("7", "alert_pending_research", "Alert when pending research reaches threshold"),
     ]
     while True:
         _clear_screen()
@@ -330,9 +336,10 @@ def _prompt_alert_settings(cfg):
             st = f"{BRIGHT_GREEN}ON {RESET}" if val else f"{GRAY}OFF{RESET}"
             print(f"  [{key}] {st}  {desc}")
         th = float(cfg.get("alert_pending_threshold", 500.0))
-        print(f"  [p] Pending Research threshold: {BRIGHT_YELLOW}{th:,.0f} GRC{RESET} (0 = disabled)")
+        th_state = "" if cfg.get("alert_pending_research", True) else f" {GRAY}(alert disabled){RESET}"
+        print(f"  [p] Pending Research threshold: {BRIGHT_YELLOW}{th:,.0f} GRC{RESET}{th_state}")
         try:
-            cmd = input("\nToggle [1-6], [p] Threshold, or [Enter] Back: ").strip().lower()
+            cmd = input("\nToggle [1-7], [p] Threshold, or [Enter] Back: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             break
         if not cmd:

@@ -27,6 +27,7 @@ DEFAULT_ALERT_CONFIG = {
     "alert_fully_unlocked": True,
     "alert_beacon_expiring": True,
     "alert_new_stake": True,
+    "alert_pending_research": True,
     "alert_pending_threshold": 500.0,
     "alert_zero_peers": True,
     "alert_node_offline": True,
@@ -244,19 +245,20 @@ class AlertTracker:
                 )
 
         # 7. Pending research reward above threshold
-        try:
-            pend_thresh = float(c.get("alert_pending_threshold") or 0.0)
-        except (TypeError, ValueError):
-            pend_thresh = 0.0
-        pend_val = float(s.get("pending_reward") or 0.0)
-        if pend_thresh > 0.0 and pend_val >= pend_thresh:
-            _add_alert(
-                "pending_threshold",
-                "info",
-                "Pending Research Ready",
-                f"Pending research reward reached {pend_val:,.2f} {unit} (threshold {pend_thresh:,.0f} {unit}).",
-                notify=True,
-            )
+        if c.get("alert_pending_research", True):
+            try:
+                pend_thresh = float(c.get("alert_pending_threshold") or 0.0)
+            except (TypeError, ValueError):
+                pend_thresh = 0.0
+            pend_val = float(s.get("pending_reward") or 0.0)
+            if pend_thresh > 0.0 and pend_val >= pend_thresh:
+                _add_alert(
+                    "pending_threshold",
+                    "info",
+                    "Pending Research Ready",
+                    f"Pending research reward reached {pend_val:,.2f} {unit} (threshold {pend_thresh:,.0f} {unit}).",
+                    notify=True,
+                )
 
         # 8. New stake earned (event notification — baseline seeded on first poll)
         stake_txs = [
