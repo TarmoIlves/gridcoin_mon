@@ -161,24 +161,44 @@ class PollVoteDialog(Gtk.Window):
             lbl_q = Gtk.Label(label=q, xalign=0, wrap=True)
             root.append(lbl_q)
 
+        from core import poll_utils
+
+        cd_short, cd_detail, cd_sev = poll_utils.format_poll_countdown(
+            poll.get("expiration_ts", 0.0), expired=bool(poll.get("expired"))
+        )
         meta = (
             f"Type: {poll.get('poll_type', '-')}  •  Weight: {poll.get('weight_type', '-')}  •  "
-            f"Mode: {poll.get('response_type', '-')}  •  Expires: {poll.get('expiration', '-')}"
+            f"Mode: {poll.get('response_type', '-')}  •  {cd_detail} ({poll.get('expiration', '-')})"
         )
         lbl_meta = Gtk.Label(label=meta, xalign=0, wrap=True)
-        lbl_meta.add_css_class("muted")
+        lbl_meta.add_css_class("status-warn" if cd_sev in ("warn", "err") else "muted")
         root.append(lbl_meta)
 
         if poll.get("url"):
-            btn_url = Gtk.Button(label=f"🔗 Open Discussion URL", halign=Gtk.Align.START)
+            btn_url = Gtk.Button(label="🔗 Open Discussion URL", halign=Gtk.Align.START)
             btn_url.add_css_class("mini-btn")
             btn_url.set_tooltip_text(poll["url"])
             btn_url.connect("clicked", lambda *_: open_url(poll["url"]))
             root.append(btn_url)
 
-        self.lbl_res_summary = Gtk.Label(label="Loading live poll results...", xalign=0, wrap=True)
+        # Quorum & Validation Progress + Already Voted card
+        q_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        q_card.add_css_class("card-box")
+        q_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lbl_res_summary = Gtk.Label(label="Loading live poll results...", xalign=0, wrap=True, hexpand=True)
         self.lbl_res_summary.add_css_class("accent")
-        root.append(self.lbl_res_summary)
+        self.lbl_voted_badge = Gtk.Label(label="✓ Already Voted", xalign=1, visible=bool(poll.get("voted")))
+        self.lbl_voted_badge.add_css_class("status-ok")
+        q_top.append(self.lbl_res_summary)
+        q_top.append(self.lbl_voted_badge)
+        q_card.append(q_top)
+
+        self.pb_quorum = Gtk.ProgressBar(fraction=0.0)
+        self.lbl_quorum = Gtk.Label(label="Checking AVW quorum progress...", xalign=0, wrap=True)
+        self.lbl_quorum.add_css_class("muted")
+        q_card.append(self.pb_quorum)
+        q_card.append(self.lbl_quorum)
+        root.append(q_card)
 
         sc = Gtk.ScrolledWindow(vexpand=True)
         self.choices_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -261,16 +281,32 @@ class PollVoteDialog(Gtk.Window):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_results(self, res, err):
+        from core import poll_utils
+
         if err or not isinstance(res, dict):
             self.lbl_res_summary.set_text(err or "Could not load poll results.")
             return False
         expired = bool(res.get("poll_expired"))
         votes = int(res.get("votes") or 0)
         avw = res.get("vote_percent_avw")
+        validated = res.get("poll_results_validated")
         avw_txt = f"  •  AVW: {float(avw):.1f}%" if avw is not None else ""
         top = res.get("top_choice") or "-"
         st = "Finished" if expired else "Active"
         self.lbl_res_summary.set_text(f"Status: {st}  •  Total Votes: {votes}{avw_txt}  •  Leading: {top}")
+
+        q_info = poll_utils.assess_poll_quorum(self._poll.get("poll_type", ""), avw, validated=validated, expired=expired)
+        self.pb_quorum.set_fraction(float(q_info["progress_fraction"]))
+        for c in ("muted", "status-ok", "status-warn", "status-err"):
+            self.lbl_quorum.remove_css_class(c)
+        q_css = {"ok": "status-ok", "warn": "status-warn", "err": "status-err"}.get(q_info["severity"], "muted")
+        self.lbl_quorum.add_css_class(q_css)
+        self.lbl_quorum.set_text(q_info["status_label"])
+
+        v_info = poll_utils.detect_poll_voted(self._node_cfg, self._poll.get("id"), results=res)
+        if v_info["voted"]:
+            self.lbl_voted_badge.set_visible(True)
+
         if expired:
             self.btn_vote.set_sensitive(False)
             self.btn_vote.set_tooltip_text("This poll has ended")
@@ -369,10 +405,10 @@ class PollsPanel(Gtk.Box):
 
         self._columns = [
             ("TITLE", 0.0, 220, True),
-            ("RESULT / LEADING", 0.0, 175, False),
+            ("RESULT / QUORUM", 0.0, 185, False),
             ("TYPE", 0.0, 92, False),
             ("VOTES", 1.0, 56, False),
-            ("EXPIRES", 0.0, 146, False),
+            ("TIME LEFT", 0.0, 128, False),
         ]
         self._size_groups = [Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for _ in self._columns]
         self._act_group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
@@ -425,17 +461,26 @@ class PollsPanel(Gtk.Box):
 
             expired = bool(p.get("expired"))
             res_txt = p.get("result_summary") or ("Finished" if expired else "Active")
+            if p.get("voted"):
+                res_txt = f"✓ Voted • {res_txt}"
+            q_info = p.get("quorum") if isinstance(p.get("quorum"), dict) else {}
+            q_tip = q_info.get("status_label") or res_txt
             if expired:
                 res_css = "status-warn" if p.get("validated") is False else ("status-ok" if p.get("top_choice") else "muted")
             else:
-                res_css = "accent"
+                res_css = "status-ok" if p.get("voted") or q_info.get("quorum_met") is True else "accent"
+
+            cd_short = p.get("countdown_short") or (p.get("expiration") or "-")
+            cd_sev = p.get("countdown_severity") or "muted"
+            cd_css = ("status-err", "mono") if cd_sev == "err" else (("status-warn", "mono") if cd_sev == "warn" else ("muted", "mono"))
+            cd_tip = f"{p.get('countdown_detail') or cd_short} ({p.get('expiration') or '-'})"
 
             specs = [
                 (p.get("title") or "-", "muted" if expired else "accent", p.get("question") or p.get("title")),
-                (res_txt, res_css, res_txt),
+                (res_txt, res_css, q_tip),
                 (p.get("poll_type") or "-", "muted", p.get("response_type")),
                 (str(p.get("votes", 0)), "mono", None),
-                (p.get("expiration") or "-", ("muted", "mono"), None),
+                (cd_short, cd_css, cd_tip),
             ]
             for c_i, (txt, css, tip) in enumerate(specs):
                 _t, xal, min_w, hexp = self._columns[c_i]

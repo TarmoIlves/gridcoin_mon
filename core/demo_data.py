@@ -1300,16 +1300,63 @@ def demo_rpc_call(node_cfg, method, params=None):
             })
         return polls
     if m == "getpollresults":
+        pid = str(p[0] or "") if p else ""
+        if pid == "demo-poll-000":
+            return {
+                "poll_title": "Prairie Dawn Protocol Feature Signal",
+                "poll_expired": True,
+                "poll_results_validated": True,
+                "vote_percent_avw": 34.8,
+                "votes": 312,
+                "top_choice": "Yes",
+                "responses": [
+                    {"id": 0, "choice": "Yes", "votes": 248, "weight": 8420000.0},
+                    {"id": 1, "choice": "No", "votes": 39, "weight": 1120000.0},
+                    {"id": 2, "choice": "Abstain", "votes": 25, "weight": 460000.0},
+                ],
+                "total_weight": 10000000.0,
+            }
+        if pid == "demo-poll-002":
+            return {
+                "poll_title": "Community Science Outreach Grant Q1",
+                "poll_expired": False,
+                "poll_results_validated": False,
+                "vote_percent_avw": 13.4,
+                "votes": 94,
+                "top_choice": "Yes",
+                "responses": [
+                    {"id": 0, "choice": "Yes", "votes": 62, "weight": 3400000.0},
+                    {"id": 1, "choice": "No", "votes": 21, "weight": 1150000.0},
+                    {"id": 2, "choice": "Abstain", "votes": 11, "weight": 450000.0},
+                ],
+                "total_weight": 5000000.0,
+            }
         return {
-            "poll_title": "Demo Poll Results",
+            "poll_title": "Whitelist Project Renewal: MilkyWay@home",
+            "poll_expired": False,
+            "poll_results_validated": True,
+            "vote_percent_avw": 26.5,
+            "votes": 148,
+            "top_choice": "Yes",
             "responses": [
-                {"choice": "Yes", "votes": 248, "weight": 8420000.0},
-                {"choice": "No", "votes": 39, "weight": 1120000.0},
-                {"choice": "Abstain", "votes": 25, "weight": 460000.0},
+                {"id": 0, "choice": "Yes", "votes": 118, "weight": 6850000.0},
+                {"id": 1, "choice": "No", "votes": 18, "weight": 920000.0},
+                {"id": 2, "choice": "Abstain", "votes": 12, "weight": 410000.0},
             ],
-            "total_votes": 312,
-            "total_weight": 10000000.0,
+            "total_weight": 8180000.0,
         }
+    if m == "listaddressgroupings":
+        addr = "mvDemoTestWallet000000000000000001" if is_test else "S6DemoMainWallet000000000000000001"
+        return [
+            [
+                [addr, round(bal * 0.72, 4), "Primary Staking"],
+                [f"{addr[:-1]}3", round(bal * 0.14, 4)],
+            ],
+            [
+                [f"{addr[:-1]}2", round(bal * 0.14, 4), "BOINC Rewards"],
+                [f"{addr[:-1]}4", 0.0, "Archive Receive"],
+            ],
+        ]
     if m == "listreceivedbyaddress":
         addr = "mvDemoTestWallet000000000000000001" if is_test else "S6DemoMainWallet000000000000000001"
         return [

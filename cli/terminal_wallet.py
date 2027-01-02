@@ -544,6 +544,71 @@ def _show_staking_what_if_tui(node_cfg, summary=None, utxos=None, is_testnet=Fal
             slices = max(1, len(utxos or []))
 
 
+def render_address_balance_map(data, unit="GRC", show_zero=False):
+    """Build compact printable ANSI lines for Wallet Address Balance Map (pure function)."""
+    if not isinstance(data, dict):
+        return [f"{BRIGHT_RED}Address balance map unavailable.{RESET}"]
+    lines = [
+        f"  {GRAY}Total Balance:{RESET} {BRIGHT_CYAN}{float(data.get('total_grc') or 0):,.4f} {unit}{RESET}  |  "
+        f"{GRAY}Funded:{RESET} {BRIGHT_GREEN}{int(data.get('funded_addresses') or 0)}{RESET}/{int(data.get('total_addresses') or 0)}  |  "
+        f"{GRAY}Clusters:{RESET} {int(data.get('group_count') or 0)}  |  "
+        f"{GRAY}UTXOs:{RESET} {int(data.get('total_utxos') or 0)}"
+    ]
+    rows = [r for r in (data.get("rows") or []) if show_zero or r["balance"] > 0 or r["utxo_count"] > 0]
+    lines.append("")
+    if not rows:
+        lines.append(f"  {GRAY}No funded addresses found.{RESET}")
+        return lines
+    lines.append(f"{GRAY}{'GRP':>3} {'ADDRESS':<34} {'LABEL':<14} {'UTXO':>4} {'BALANCE':>12} {'%':>5}{RESET}")
+    for r in rows[:24]:
+        role = r["label"] or ("Change" if r["is_change"] else "-")
+        if r["is_beacon"]:
+            role = f"*{role}"
+        bc = BRIGHT_GREEN if r["balance"] > 0 else GRAY
+        ac = BRIGHT_CYAN if r["is_beacon"] else RESET
+        lines.append(
+            f"{GRAY}G{r['group_id']:<2}{RESET} {ac}{r['address'][:34]:<34}{RESET} "
+            f"{GRAY}{role[:14]:<14}{RESET} {r['utxo_count']:>4} {bc}{r['balance']:>12,.2f}{RESET} "
+            f"{GRAY}{r['share_pct']:>4.1f}%{RESET}"
+        )
+    if len(rows) > 24:
+        lines.append(f"{GRAY}... ({len(rows) - 24} more addresses){RESET}")
+    return lines
+
+
+def _prompt_address_map(node_cfg, utxos, summary=None, cfg=None):
+    """Interactive cooked-mode Wallet Address Balance Map (`listaddressgroupings`)."""
+    from core import address_book, address_map
+
+    is_test = bool((summary or {}).get("is_testnet")) or (node_cfg or {}).get("network") == "testnet"
+    unit = "tGRC" if is_test else "GRC"
+    show_zero = False
+    ab_map = {c["address"]: c["label"] for c in address_book.list_contacts(cfg or {})}
+    b_addr = str((summary or {}).get("beacon_address") or "")
+    data, err = address_map.fetch_address_balance_map(node_cfg, utxos=utxos, address_book_map=ab_map, beacon_addr=b_addr)
+
+    while True:
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}ADDRESS BALANCE MAP (listaddressgroupings) — {node_cfg.get('name', 'Node')}{RESET}\n")
+        if err or not data:
+            print(f"{BRIGHT_RED}{err or 'Could not load address groupings.'}{RESET}")
+        else:
+            for ln in render_address_balance_map(data, unit=unit, show_zero=show_zero):
+                print(ln)
+        z_lbl = "Hide 0-bal" if show_zero else "Show 0-bal"
+        print(f"\n{GRAY}[z] {z_lbl}  |  [r] Reload  |  [Enter] Return{RESET}")
+        try:
+            cmd = input("> ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return
+        if not cmd:
+            return
+        if cmd == "z":
+            show_zero = not show_zero
+        elif cmd == "r":
+            data, err = address_map.fetch_address_balance_map(node_cfg, utxos=None, address_book_map=ab_map, beacon_addr=b_addr)
+
+
 def prompt_utxo_health(node_cfg, summary=None, cfg=None):
     """UTXO Health inspector + Consolidation + Safe Split + Staking What-If + Coin Control + Send Many."""
     from core import address_book, coin_control, staking_calc
@@ -587,13 +652,17 @@ def prompt_utxo_health(node_cfg, summary=None, cfg=None):
         if len(utxos) > 25:
             print(f"  {GRAY}... and {len(utxos) - 25} more UTXO(s){RESET}")
 
-        print(f"\n{GRAY}[c] Consolidate  |  [p] Split UTXO  |  [w] Staking What-If  |  [s] Coin Control  |  [m] Send Many  |  [Enter] Return{RESET}")
+        print(f"\n{GRAY}[c] Consolidate  |  [p] Split UTXO  |  [w] Staking What-If  |  [a] Address Map  |  [s] Coin Control  |  [m] Send Many  |  [Enter] Return{RESET}")
         try:
             cmd = input("> ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             return ""
         if not cmd:
             return ""
+
+        if cmd == "a":
+            _prompt_address_map(node_cfg, utxos, summary=summary, cfg=cfg)
+            continue
 
         if cmd == "c":
             try:

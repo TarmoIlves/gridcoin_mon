@@ -467,7 +467,7 @@ def _render_polls_table(polls, sel_idx, max_rows, inner, pal, show_finished=Fals
     cols = [
         ("RESULT", 18 if inner >= 92 else 14, "left"),
         ("VOTES", 5, "right"),
-        ("EXPIRES", 10, "left"),
+        ("TIME LEFT", 12, "left"),
     ]
     fixed = sum(w for _, w, _ in cols) + 2 + len(cols) + 1
     title_w = max(20, inner - fixed)
@@ -488,16 +488,21 @@ def _render_polls_table(polls, sel_idx, max_rows, inner, pal, show_finished=Fals
         ptr = f"{BOLD}{pal['accent']}▸{RESET} " if is_sel else "  "
         expired = bool(p.get("expired"))
         res_s = p.get("result_summary") or ("Finished" if expired else "Active")
+        if p.get("voted"):
+            res_s = f"✓ {res_s}"
         if expired:
             rc = pal["warn"] if p.get("validated") is False else (pal["ok"] if p.get("top_choice") else pal["muted"])
         else:
-            rc = pal["accent"]
+            rc = pal["ok"] if p.get("voted") else pal["accent"]
         tc = pal["muted"] if expired else pal["accent"]
+        cd_s = p.get("countdown_short") or (p.get("expiration") or "-")[:10]
+        cd_sev = p.get("countdown_severity") or "muted"
+        cc = pal["err"] if cd_sev == "err" else (pal["warn"] if cd_sev == "warn" else pal["muted"])
         vals = [
             f"{tc}{p.get('title') or '-'}{RESET}",
             f"{rc}{res_s}{RESET}",
             str(p.get("votes", 0)),
-            f"{pal['muted']}{(p.get('expiration') or '-')[:10]}{RESET}",
+            f"{cc}{cd_s[:12]}{RESET}",
         ]
         line = ptr + " ".join(pad_ansi(v, w, al) for v, (_, w, al) in zip(vals, all_cols))
         if is_sel:

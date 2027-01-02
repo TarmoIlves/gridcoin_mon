@@ -144,11 +144,28 @@ class UtxoHealthDialog(Gtk.Window):
         # ---- Tab 1: Staking What-If & Split Planner ----
         calc_page = self._build_staking_planner_tab()
         self.nb.append_page(calc_page, Gtk.Label(label="⚖ Staking What-If Planner"))
-        if initial_tab in (0, 1):
+
+        # ---- Tab 2: Address Balance Map (`listaddressgroupings`) ----
+        from gui.gtk_address_map import AddressMapPane
+
+        self.addr_map_pane = AddressMapPane(
+            self._node_cfg,
+            cfg=self._cfg,
+            unit=self._unit,
+            beacon_addr=str(self._summary.get("beacon_address") or ""),
+        )
+        self.nb.append_page(self.addr_map_pane, Gtk.Label(label="🗺 Address Balance Map"))
+        self.nb.connect("switch-page", self._on_utxo_tab_switched)
+
+        if initial_tab in (0, 1, 2):
             self.nb.set_current_page(initial_tab)
 
         self._load_async()
         self._load_staking_ctx_async()
+
+    def _on_utxo_tab_switched(self, _nb, _page, page_num):
+        if page_num == 2:
+            self.addr_map_pane.ensure_loaded(force=False, utxos=self._utxos or None)
 
     def _set_msg(self, text, is_err=False):
         for c in ("status-ok", "status-err"):

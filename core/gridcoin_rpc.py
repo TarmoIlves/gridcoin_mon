@@ -844,8 +844,11 @@ def _parse_hr_date(date_str):
 
 
 def normalize_polls(raw_polls):
-    """Normalize `listpolls` output (newest expiration first)."""
+    """Normalize `listpolls` output (newest expiration first) with countdown & quorum metadata."""
+    from core import poll_utils
+
     out = []
+    now_ts = time.time()
     for p in (raw_polls if isinstance(raw_polls, list) else []):
         if not isinstance(p, dict):
             continue
@@ -856,26 +859,36 @@ def normalize_polls(raw_polls):
             if isinstance(ch, dict):
                 choices.append({"id": int(ch.get("id") or 0), "label": str(ch.get("label") or "")})
         exp_str = str(p.get("expiration") or "-")
+        exp_ts = _parse_hr_date(exp_str)
+        is_exp = bool(p.get("expired")) or (exp_ts > 0 and exp_ts < now_ts)
+        cd_short, cd_detail, cd_sev = poll_utils.format_poll_countdown(exp_ts, now_ts=now_ts, expired=is_exp)
+        ptype = str(p.get("poll_type") or "")
         out.append({
             "id": pid,
             "id_short": (pid[:10] + "…" + pid[-6:]) if len(pid) > 18 else pid,
             "title": str(p.get("title") or "(untitled poll)"),
             "question": str(p.get("question") or ""),
             "url": str(p.get("url") or ""),
-            "poll_type": str(p.get("poll_type") or ""),
+            "poll_type": ptype,
             "weight_type": str(p.get("weight_type") or ""),
             "response_type": resp_type,
             "is_multi": "multiple" in resp_type.lower(),
             "duration_days": int(p.get("duration_days") or 0),
             "expiration": exp_str,
-            "expiration_ts": _parse_hr_date(exp_str),
+            "expiration_ts": exp_ts,
+            "countdown_short": cd_short,
+            "countdown_detail": cd_detail,
+            "countdown_severity": cd_sev,
             "timestamp": str(p.get("timestamp") or "-"),
             "votes": int(p.get("votes") or 0),
             "choices": choices,
-            "expired": False,
+            "expired": is_exp,
             "top_choice": "",
             "validated": None,
             "vote_percent_avw": None,
+            "quorum": poll_utils.assess_poll_quorum(ptype, None, validated=None, expired=is_exp),
+            "voted": False,
+            "voted_choices": [],
             "result_summary": "",
             "raw": p,
         })
@@ -883,8 +896,10 @@ def normalize_polls(raw_polls):
     return out
 
 
-def apply_poll_result_to_entry(poll_entry, res):
-    """Enrich a normalized poll entry with winner, AVW %, and expired/validated status."""
+def apply_poll_result_to_entry(poll_entry, res, node_cfg=None):
+    """Enrich a normalized poll entry with winner, AVW % quorum, countdown & voted status."""
+    from core import poll_utils
+
     if not isinstance(res, dict):
         return poll_entry
     expired = bool(res.get("poll_expired"))
@@ -898,6 +913,20 @@ def apply_poll_result_to_entry(poll_entry, res):
     poll_entry["top_choice"] = top
     poll_entry["validated"] = validated
     poll_entry["vote_percent_avw"] = float(avw) if isinstance(avw, (int, float)) else None
+
+    cd_short, cd_detail, cd_sev = poll_utils.format_poll_countdown(
+        poll_entry.get("expiration_ts", 0.0), expired=expired
+    )
+    poll_entry["countdown_short"] = cd_short
+    poll_entry["countdown_detail"] = cd_detail
+    poll_entry["countdown_severity"] = cd_sev
+    poll_entry["quorum"] = poll_utils.assess_poll_quorum(
+        poll_entry.get("poll_type", ""), poll_entry["vote_percent_avw"], validated=validated, expired=expired
+    )
+    v_info = poll_utils.detect_poll_voted(node_cfg, poll_entry.get("id"), results=res)
+    if v_info["voted"]:
+        poll_entry["voted"] = True
+        poll_entry["voted_choices"] = v_info["choices"]
 
     avw_tag = f" ({float(avw):.0f}%)" if isinstance(avw, (int, float)) else ""
     if expired:
@@ -926,7 +955,7 @@ def enrich_polls_with_results(node_cfg, polls, max_fetch=15, chunk_size=5, time_
                 continue
             cached = cache.get(pid)
             if cached and cached.get("poll_expired"):
-                apply_poll_result_to_entry(p, cached)
+                apply_poll_result_to_entry(p, cached, node_cfg=node_cfg)
             elif len(to_fetch) < max_fetch:
                 to_fetch.append(p)
 
@@ -946,12 +975,18 @@ def enrich_polls_with_results(node_cfg, polls, max_fetch=15, chunk_size=5, time_
             for idx, p in enumerate(chunk):
                 res, err = batch_res.get(idx, (None, "missing"))
                 if isinstance(res, dict) and not err:
-                    apply_poll_result_to_entry(p, res)
+                    apply_poll_result_to_entry(p, res, node_cfg=node_cfg)
                     if res.get("poll_expired"):
                         cache[p["id"]] = res
 
+    from core import poll_utils
+
     now_ts = time.time()
     for p in polls:
+        v_info = poll_utils.detect_poll_voted(node_cfg, p.get("id"))
+        if v_info["voted"]:
+            p["voted"] = True
+            p["voted_choices"] = v_info["choices"]
         if not p.get("result_summary"):
             exp_ts = p.get("expiration_ts", 0.0)
             if exp_ts > 0 and exp_ts < now_ts:
@@ -1084,6 +1119,9 @@ def vote_poll(node_cfg, poll_id, choice_ids, timeout=12.0):
         return False, "Select at least one choice to vote."
     try:
         res = rpc_call(node_cfg, "votebyid", [pid] + ids, timeout=timeout)
+        from core import poll_utils
+
+        poll_utils.mark_poll_voted(node_cfg, pid, ids)
         return True, res
     except Exception as exc:
         return False, redact_secrets(str(exc))

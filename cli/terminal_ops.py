@@ -12,15 +12,21 @@ def _clear_screen():
 
 
 def prompt_poll_vote(node_cfg, poll, summary):
-    """Display live poll results (`getpollresults`) and allow casting a vote (`votebyid`)."""
+    """Display live poll results (`getpollresults`), quorum progress & allow casting a vote (`votebyid`)."""
+    from core import poll_utils
+
     _clear_screen()
     print(f"{BOLD}{BRIGHT_CYAN}POLL RESULTS & VOTING{RESET}\n")
     print(f"{BOLD}{poll.get('title', '(untitled)')}{RESET}")
     if poll.get("question"):
         print(f"Question : {poll['question']}")
+    cd_s, cd_det, cd_sev = poll_utils.format_poll_countdown(
+        poll.get("expiration_ts", 0.0), expired=bool(poll.get("expired"))
+    )
+    cd_col = BRIGHT_RED if cd_sev == "err" else (BRIGHT_YELLOW if cd_sev == "warn" else GRAY)
     print(
-        f"{GRAY}Type: {poll.get('poll_type', '-')} | Mode: {poll.get('response_type', '-')} | "
-        f"Expires: {poll.get('expiration', '-')}{RESET}\n"
+        f"{GRAY}Type: {poll.get('poll_type', '-')} | Mode: {poll.get('response_type', '-')} | {RESET}"
+        f"{cd_col}{cd_det}{RESET} {GRAY}({poll.get('expiration', '-')}){RESET}\n"
     )
 
     res, err = gridcoin_rpc.get_poll_results(node_cfg, poll.get("id"))
@@ -33,11 +39,19 @@ def prompt_poll_vote(node_cfg, poll, summary):
         expired = bool(res.get("poll_expired"))
         tot_w = float(res.get("total_weight") or 0.0)
         avw = res.get("vote_percent_avw")
+        validated = res.get("poll_results_validated")
         avw_s = f" | AVW: {float(avw):.1f}%" if avw is not None else ""
+        v_info = poll_utils.detect_poll_voted(node_cfg, poll.get("id"), results=res)
+        v_badge = f"  {BRIGHT_GREEN}[✓ Already Voted]{RESET}" if v_info["voted"] else ""
         print(
             f"Status: {'Finished' if expired else BRIGHT_GREEN + 'Active' + RESET} | "
-            f"Votes: {res.get('votes', 0)}{avw_s} | Leading: {res.get('top_choice') or '-'}\n"
+            f"Votes: {res.get('votes', 0)}{avw_s} | Leading: {res.get('top_choice') or '-'}{v_badge}"
         )
+        q_info = poll_utils.assess_poll_quorum(poll.get("poll_type", ""), avw, validated=validated, expired=expired)
+        q_fill = int(round(float(q_info["progress_fraction"]) * 20))
+        q_bar = "█" * q_fill + "░" * (20 - q_fill)
+        qc = BRIGHT_GREEN if q_info["severity"] == "ok" else (BRIGHT_RED if q_info["severity"] == "err" else (BRIGHT_YELLOW if q_info["severity"] == "warn" else GRAY))
+        print(f"Quorum: {qc}[{q_bar}] {q_info['status_label']}{RESET}\n")
         resp_by_id = {int(r.get("id") or 0): r for r in (res.get("responses") or []) if isinstance(r, dict)}
 
     for ch in (poll.get("choices") or []):
