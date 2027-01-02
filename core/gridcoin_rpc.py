@@ -547,7 +547,7 @@ def _extract_block_entry(raw_blk):
     if is_sb:
         btype = "Superblock"
     elif research_val > 0 or (cpid_disp not in ("-", "Investor")):
-        btype = "PoS+POR"
+        btype = "PoS+Res"
     elif "proof-of-stake" in flags.lower() or "stake" in flags.lower() or not flags:
         btype = "PoS"
     else:
@@ -1194,7 +1194,7 @@ def _build_summary(chain_info, wallet_info, staking_info, net_info, mining_info,
         net_weight = float(si.get("netstakeweight") or 0.0)
     expected_time = si.get("expectedtime")
 
-    # Research / POR fields (Gridcoin 5.4 / 5.5 getstakinginfo & getmininginfo)
+    # Research fields (Gridcoin 5.4 / 5.5 getstakinginfo & getmininginfo)
     def _pick_float(*vals):
         for v in vals:
             if v is not None and v != "":

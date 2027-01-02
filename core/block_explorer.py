@@ -789,7 +789,7 @@ def build_block_summary_pairs(b, is_testnet=False):
         (f"Mint ({unit})", f"{mint:.8f}"),
     ]
     if b_sub > 0 or r_sub > 0:
-        pairs.append((f"Block / Research Subsidy", f"{b_sub:.8f} PoS  +  {r_sub:.8f} POR {unit}"))
+        pairs.append((f"Block / Research Subsidy", f"{b_sub:.8f} PoS  +  {r_sub:.8f} Research {unit}"))
     else:
         pairs.append((f"Research Subsidy ({unit})", f"{r_sub:.8f}"))
     pairs.extend([

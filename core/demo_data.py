@@ -300,7 +300,7 @@ def _demo_transactions(node_cfg):
             "txid": f"11{blk_h:062x}",
             "time": ts,
             "timereceived": ts,
-            "label": "Staking + POR" if por > 0 else "PoS Stake",
+            "label": "PoS + Research" if por > 0 else "PoS Stake",
         })
         if idx in (12, 4):
             txs.append({

@@ -165,7 +165,7 @@ def _draw_theme_dashboard_preview(cr, w, h, preset_name, bg_hex, acc_hex):
 
     # Sample zebra table rows
     sample_rows = [
-        ("#3,642,500", "2m ago", "PoS+POR", "+34.25 GRC", True),
+        ("#3,642,500", "2m ago", "PoS+Res", "+34.25 GRC", True),
         ("#3,642,499", "4m ago", "Superblock", "+10.00 GRC", False),
         ("#3,642,498", "6m ago", "PoS", "+10.00 GRC", True),
     ]
@@ -184,7 +184,7 @@ def _draw_theme_dashboard_preview(cr, w, h, preset_name, bg_hex, acc_hex):
         cr.set_source_rgba(0.74, 0.82, 0.88, 0.78)
         cr.move_to(pad + 106, ry)
         cr.show_text(age)
-        cr.set_source_rgb(*(acc if kind == "Superblock" else (0.25, 0.92, 0.52) if kind == "PoS+POR" else (0.74, 0.82, 0.88)))
+        cr.set_source_rgb(*(acc if kind == "Superblock" else (0.25, 0.92, 0.52) if kind == "PoS+Res" else (0.74, 0.82, 0.88)))
         cr.move_to(pad + 174, ry)
         cr.show_text(kind)
         cr.set_source_rgba(0.25, 0.92, 0.52, 0.95)

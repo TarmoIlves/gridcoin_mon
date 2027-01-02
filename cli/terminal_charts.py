@@ -3,7 +3,7 @@
 Features:
   - 2x4 Unicode Braille canvas (U+2800..U+28FF) with smooth area fill & mirror graphs
   - 24-bit RGB vertical color gradients (auto-degrades to 16-color + block chars on TERM=linux)
-  - 1/8-precision vertical stacked sub-block bar charts (PoS vs POR, Mature vs Immature UTXOs)
+  - 1/8-precision vertical stacked sub-block bar charts (PoS vs Research, Mature vs Immature UTXOs)
   - Flicker-free in-place raw-mode rendering with one-key & SGR mouse navigation
   - Background async on-chain RPC loading + 3s live Net Traffic auto-sampling
 """
@@ -739,15 +739,15 @@ def build_charts_frame(
             kpi1 = (
                 f"Total: {BRIGHT_GREEN}+{earn['total_grc']:,.2f} {unit}{RESET}  "
                 f"PoS: {BRIGHT_CYAN}+{earn['total_pos_grc']:,.2f}{RESET}  "
-                f"POR: {BRIGHT_YELLOW}+{earn['total_por_grc']:,.2f}{RESET}  "
+                f"Res: {BRIGHT_YELLOW}+{earn['total_por_grc']:,.2f}{RESET}  "
                 f"Stakes: {BRIGHT_WHITE}{earn['total_stakes']}{RESET}  "
                 f"Avg/d: +{earn['avg_per_day']:,.2f}"
             )
             kpi2 = ""
             if proj.get("is_cruncher"):
-                lt = f"  │  Lifetime POR: {BRIGHT_WHITE}{proj['lifetime_research_paid']:,.1f} {unit}{RESET}" if proj.get("lifetime_research_paid", 0) > 0 else ""
+                lt = f"  │  Lifetime Res: {BRIGHT_WHITE}{proj['lifetime_research_paid']:,.1f} {unit}{RESET}" if proj.get("lifetime_research_paid", 0) > 0 else ""
                 kpi2 = (
-                    f"Est. POR: {BRIGHT_YELLOW}+{proj['expected_daily_grc']:,.2f} {unit}/d{RESET} "
+                    f"Est. Res: {BRIGHT_YELLOW}+{proj['expected_daily_grc']:,.2f} {unit}/d{RESET} "
                     f"(+{proj['expected_monthly_grc']:,.1f}/mo){lt}"
                 )
 
@@ -758,7 +758,7 @@ def build_charts_frame(
                 top_chart_h = max(4, top_box_h - (4 if kpi2 else 3))
                 bot_chart_h = max(4, bot_box_h - 2)
 
-                r_leg = loading_badge or f"{BRIGHT_CYAN}■ PoS{RESET}  {BRIGHT_YELLOW}■ POR{RESET}"
+                r_leg = loading_badge or f"{BRIGHT_CYAN}■ PoS{RESET}  {BRIGHT_YELLOW}■ Research{RESET}"
                 lines.append(titled_box_top(w, f"{BOLD}1: Earnings ({earn['granularity']}){RESET}", r_leg, border_color=brd, bg_ansi=bg, accent_color=acc))
                 lines.append(box_row(kpi1, w, border_color=brd, bg_ansi=bg))
                 if kpi2:
@@ -798,8 +798,8 @@ def build_charts_frame(
             else:
                 chart_h = max(5, body_budget - (4 if kpi2 else 3))
                 show_cum = not earn_split
-                title_t = f"{BOLD}1: Cumulative {unit}{RESET}" if show_cum else f"{BOLD}1: Earnings (PoS + POR){RESET}"
-                r_leg = loading_badge or (f"{GRAY}[c] Bars{RESET}" if show_cum else f"{BRIGHT_CYAN}■ PoS{RESET} {BRIGHT_YELLOW}■ POR{RESET} {GRAY}[c] Cum{RESET}")
+                title_t = f"{BOLD}1: Cumulative {unit}{RESET}" if show_cum else f"{BOLD}1: Earnings (PoS + Res){RESET}"
+                r_leg = loading_badge or (f"{GRAY}[c] Bars{RESET}" if show_cum else f"{BRIGHT_CYAN}■ PoS{RESET} {BRIGHT_YELLOW}■ Res{RESET} {GRAY}[c] Cum{RESET}")
                 lines.append(titled_box_top(w, title_t, r_leg, border_color=brd, bg_ansi=bg, accent_color=acc))
                 lines.append(box_row(kpi1, w, border_color=brd, bg_ansi=bg))
                 if kpi2:
@@ -929,7 +929,7 @@ def build_charts_frame(
                     f"Projects: {BRIGHT_WHITE}{len(pd['projects'])}{RESET}  │  "
                     f"Total Mag: {BRIGHT_CYAN}{pd['total_magnitude']:,.2f}{RESET}  │  "
                     f"Mag Unit: {pd['magnitude_unit']:.4f}  │  "
-                    f"Est. POR: {BRIGHT_GREEN}+{pd['total_daily_grc']:,.2f} {unit}/d{RESET} (+{pd['total_monthly_grc']:,.1f}/mo)"
+                    f"Est. Res: {BRIGHT_GREEN}+{pd['total_daily_grc']:,.2f} {unit}/d{RESET} (+{pd['total_monthly_grc']:,.1f}/mo)"
                 )
                 lines.append(box_row(kpi, w, border_color=brd, bg_ansi=bg))
                 avail = max(4, body_budget - 3)
@@ -1100,7 +1100,7 @@ def run_btop_charts(node_cfg, cfg=None, summary=None):
         def _tworker():
             nonlocal traffic_inflight
             try:
-                nt = gridcoin_rpc.rpc_call(node_cfg, "getnettotals", [], timeout=4.0)
+                nt = analytics.fetch_net_totals(node_cfg, timeout=4.0)
                 if isinstance(nt, dict):
                     nkey = analytics.node_metrics_key(node_cfg, chain=chain)
                     samples = analytics.record_traffic_sample(

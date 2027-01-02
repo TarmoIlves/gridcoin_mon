@@ -1,4 +1,4 @@
-"""Top Wallet, Staking & Research (POR) Summary Panel for GTK 4."""
+"""Top Wallet, Staking & Research Summary Panel for GTK 4."""
 
 import gi
 
@@ -19,7 +19,7 @@ def _kv_row(key_text, val_text="-"):
 
 
 class WalletSummaryPanel(Gtk.Box):
-    """Displays live Gridcoin wallet balances, staking health, and POR research summary."""
+    """Displays live Gridcoin wallet balances, staking health, and research summary."""
 
     def __init__(self, on_unlock_ssh=None, on_action=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -128,10 +128,10 @@ class WalletSummaryPanel(Gtk.Box):
             c_stk.append(r)
         cols.append(c_stk)
 
-        # Card 3: Research / POR & Chain
+        # Card 3: Research & Chain
         c_por = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         c_por.add_css_class("wallet-subcard")
-        p_hdr = Gtk.Label(label="RESEARCH (POR) & CHAIN", xalign=0)
+        p_hdr = Gtk.Label(label="RESEARCH & CHAIN", xalign=0)
         p_hdr.add_css_class("accent")
         self.lbl_height = Gtk.Label(label="Block -", xalign=0)
         self.lbl_height.add_css_class("metric-big")

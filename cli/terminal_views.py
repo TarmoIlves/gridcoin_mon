@@ -126,7 +126,7 @@ def _render_wallet_section(node_cfg, snap, err_msg, auth_required, inner, pal):
     if show_c5:
         s_cols.append(_kv("DIFF:", 7, f"{CYAN}{float(s.get('difficulty') or 0.0):.2f}{RESET}"))
 
-    # Row 3: RESEARCH (POR) & CHAIN
+    # Row 3: RESEARCH & CHAIN
     cpid = s.get("cpid") or "INVESTOR"
     cpid_s = cpid if len(cpid) <= 13 else (cpid[:7] + "…" + cpid[-4:])
     mag = float(s.get("magnitude") or 0.0)
@@ -145,7 +145,7 @@ def _render_wallet_section(node_cfg, snap, err_msg, auth_required, inner, pal):
     out = [
         _row(f"{BOLD}{pal['accent']}◈ WALLET{RESET}", w_cols),
         _row(f"{BOLD}{GREEN}◈ STAKING{RESET}", s_cols),
-        _row(f"{BOLD}{CYAN}◈ POR{RESET}", p_cols),
+        _row(f"{BOLD}{CYAN}◈ RESEARCH{RESET}", p_cols),
     ]
 
     # Optional sync progress or daemon notice
@@ -256,7 +256,7 @@ def _render_blocks_table(blocks, sel_idx, max_rows, inner, pal, is_testnet=False
         is_sel = real_i == sel
         ptr = f"{BOLD}{pal['accent']}▸{RESET} " if is_sel else "  "
         btype = b.get("type") or "PoS"
-        tc = pal["accent"] if b.get("is_superblock") else (pal["ok"] if btype == "PoS+POR" else pal["muted"])
+        tc = pal["accent"] if b.get("is_superblock") else (pal["ok"] if btype == "PoS+Res" else pal["muted"])
         mint = float(b.get("mint") or 0.0)
         vals = [
             f"{pal['accent']}{b.get('height', 0):,}{RESET}",
@@ -682,7 +682,7 @@ def build_dashboard(
 
     lines.append(box_sep(w, bc, bg))
 
-    # Top: Structured Wallet / Staking / POR section
+    # Top: Structured Wallet / Staking / Research section
     wallet_lines = _render_wallet_section(node, snap, err_msg, auth_required, inner, pal)
     for wl in wallet_lines:
         lines.append(box_row(wl, w, bc, bg))

@@ -35,7 +35,7 @@ def _empty_bucket():
 
 
 def _extract_explicit_por(tx):
-    """Extract explicit POR/research reward if present on the raw RPC transaction."""
+    """Extract explicit research reward if present on the raw RPC transaction."""
     raw = tx.get("raw") if isinstance(tx.get("raw"), dict) else {}
     for key in ("research_subsidy", "research_reward", "por_reward"):
         val = raw.get(key)
@@ -127,7 +127,7 @@ def format_earnings_bar(summary, unit="GRC", compact=False):
         f"30d: {t30['stake_count']} stake(s) (+{t30['stake_grc']:,.2f} {unit})",
     ]
     if t30.get("por_grc", 0.0) > 0:
-        parts.append(f"POR/MRC 30d: +{t30['por_grc']:,.2f} {unit}")
+        parts.append(f"Research/MRC 30d: +{t30['por_grc']:,.2f} {unit}")
     elif t30.get("received_grc", 0.0) > 0:
         parts.append(f"Recv 30d: +{t30['received_grc']:,.2f} {unit}")
     return "  •  ".join(parts)

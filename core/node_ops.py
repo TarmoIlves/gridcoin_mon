@@ -305,7 +305,7 @@ def _extract_last_payout_ts(txs_raw, mrc_raw, mag_d, now_ts=None):
     """Find the most recent research reward payout (stake or MRC) Unix timestamp & source label.
 
     Gridcoin's MRC 14-day timer and `40% * (14 / t)` fee decay measure `t` from the researcher's
-    last reward payout (regular PoS+POR stake or previous MRC).
+    last reward payout (regular PoS+Research stake or previous MRC).
     """
     now = int(now_ts) if now_ts is not None else int(time.time())
     best_ts = 0

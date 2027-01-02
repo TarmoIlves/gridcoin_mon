@@ -88,7 +88,7 @@ A fast, zero-pip-dependency **GTK 4 Desktop GUI** (`gridcoin-gtk`) and **interac
 - **BOINC Research, MRC Fee Calculator, Side-Staking & Polls:**
   - Active whitelisted projects, RAC/Magnitude breakdown, superblock age, **GridcoinStats-style Manual Reward Claim (MRC) Fee & Wait-Savings Calculator** (works 100% with a **locked** wallet — auto-fills live pending reward, magnitude & exact days since your last stake/MRC, shows fee %, 80% Foundation / 20% Staker split, net GRC received vs lost, and Now vs `+7d`/`+14d`/`+30d`/`+60d`/`+90d`/`+180d` wait-savings table before dry-run/submit), **Side-Staking** inspector, active & finished **Polls** with cached vote results, **Vote** (`votebyid`), and **Create Poll** (`addpoll`).
 - **100% On-Chain Statistics & Analytics Charts (`G` — Zero Local Database):**
-  - **1: Earnings (PoS vs POR):** Enriches your stake blocks via `getblock` (`claim.block_subsidy` vs `claim.research_subsidy`) + `magnitude` projections (daily/monthly POR, lifetime paid).
+  - **1: Earnings (PoS vs Research):** Enriches your stake blocks via `getblock` (`claim.block_subsidy` vs `claim.research_subsidy`) + `magnitude` projections (daily/monthly research rewards, lifetime paid).
   - **2: Staking Frequency:** Actual avg/median/min/max stake intervals vs daemon `expectedtime`.
   - **3: UTXOs & Staking Health:** Mature (>16h) vs Immature histogram, active staking %, cooldown %, next-mature ETA, and dust/concentration health.
   - **4: On-Chain Trends:** Direct historical `superblocks` (**Your CPID Magnitude** & **Active Beacons**) and sampled `getblockbynumber` (**Network Difficulty** & **Magnitude Unit**).

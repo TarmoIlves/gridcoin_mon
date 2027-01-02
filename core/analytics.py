@@ -3,9 +3,9 @@
 All historical data is fetched directly from the connected `gridcoinresearchd`
 blockchain & wallet RPCs (explorer-style) with lightweight in-memory session
 caching for immutable confirmed blocks:
-  1. Earnings (PoS vs POR) & Cumulative GRC: `listtransactions` enriched via
+  1. Earnings (PoS vs Research) & Cumulative GRC: `listtransactions` enriched via
      confirmed stake `getblock` (`claim.block_subsidy` vs `claim.research_subsidy`)
-     plus `magnitude` RPC projections (Expected Daily/14d POR, Lifetime Paid).
+     plus `magnitude` RPC projections (Expected Daily/14d Research, Lifetime Paid).
   2. Staking Frequency: actual avg/median/min/max stake intervals vs daemon
      `getstakinginfo` `expectedtime`.
   3. UTXO & Staking Health: `listunspent` Mature (>16h) vs Immature histogram,
@@ -125,11 +125,11 @@ def _batched_rpc(node_cfg, calls, chunk_size=36, timeout=12.0):
 
 
 # ---------------------------------------------------------------------------
-# 1. Earnings & Cumulative GRC Series (PoS vs POR enriched from on-chain blocks)
+# 1. Earnings & Cumulative GRC Series (PoS vs Research enriched from on-chain blocks)
 # ---------------------------------------------------------------------------
 
 def build_earnings_series(txs, days=30, block_rewards=None, now_ts=None):
-    """Aggregate confirmed PoS interest & POR/MRC earnings into daily or weekly buckets."""
+    """Aggregate confirmed PoS block rewards (CBR) & Research/MRC earnings into daily or weekly buckets."""
     now = int(now_ts if now_ts is not None else time.time())
     cutoff = (now - int(days) * 86400) if days else 0
     blk_map = block_rewards if isinstance(block_rewards, dict) else {}
@@ -771,7 +771,7 @@ def fetch_analytics_bundle(node_cfg, days=30, tx_limit=2000, timeout=12.0):
 
     block_samples = [block_samples_map[h] for h in sample_heights if h in block_samples_map]
 
-    # Magnitude / POR projections directly from `magnitude` RPC (or fallback to Mag * MagUnit)
+    # Magnitude / Research reward projections directly from `magnitude` RPC (or fallback to Mag * MagUnit)
     cur_mag = _safe_float(
         mr.get("Magnitude (Last Superblock)")
         if mr.get("Magnitude (Last Superblock)") is not None
@@ -817,6 +817,15 @@ def fetch_analytics_bundle(node_cfg, days=30, tx_limit=2000, timeout=12.0):
         "bytes_sent": int(nt.get("totalbytessent") or 0),
         "traffic": traffic,
     }, ""
+
+
+def fetch_net_totals(node_cfg, timeout=4.0):
+    """Fetch live daemon byte counters (`getnettotals`) for traffic chart sampling."""
+    try:
+        nt = gridcoin_rpc.rpc_call(node_cfg, "getnettotals", [], timeout=timeout)
+        return nt if isinstance(nt, dict) else None
+    except Exception:
+        return None
 
 
 _SPARK_BLOCKS = " ▁▂▃▄▅▆▇█"

@@ -27,7 +27,7 @@ SHORTCUT_SECTIONS = [
         ("K / Menu → Backup Wallet", "Trigger server-side backupwallet (wallet.dat & config)"),
     ]),
     ("Tools & Diagnostics", [
-        ("G / Menu → Statistics & Charts", "On-chain Earnings (PoS/POR), Staking Freq, UTXOs, Chain Trends & Projects/Net"),
+        ("G / Menu → Statistics & Charts", "On-chain Earnings (PoS/Research), Staking Freq, UTXOs, Chain Trends & Projects/Net"),
         ("h / # / Menu → Block Lookup", "Universal Explorer: Block height/hash, TxID, 32-char CPID, Date (YYYY-MM-DD) & Decoded TXs"),
         ("Z / Menu → Superblock Analysis", "Superblock health, cadence, any-2 diff, scraper convergence & manifest hashes"),
         ("> / Menu → RPC Console", "Interactive JSON-RPC console with redacted secret history"),

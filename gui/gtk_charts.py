@@ -2,7 +2,7 @@
 
 All historical data is queried directly from the connected `gridcoinresearchd`
 blockchain & wallet RPCs (no local history database):
-  1. Earnings (PoS vs POR) + Cumulative GRC Curve + POR Projections
+  1. Earnings (PoS vs Research) + Cumulative GRC Curve + Research Projections
   2. Staking Frequency & Actual vs Estimated Stake Interval
   3. UTXO Size Distribution & Staking Health (Active % / Cooldown / Next Mature)
   4. On-Chain Trends (Your CPID Magnitude, Network Difficulty, Mag Unit, Active Beacons)
@@ -210,7 +210,7 @@ class StatisticsDialog(Gtk.Window):
         self.nb = Gtk.Notebook(vexpand=True)
         root.append(self.nb)
 
-        # Tab 1: Earnings (PoS vs POR) & Cumulative
+        # Tab 1: Earnings (PoS vs Research) & Cumulative
         self.lbl_earn_kpi = Gtk.Label(label="", xalign=0, wrap=True)
         self.lbl_earn_kpi.add_css_class("muted")
         self.cv_earnings = _CairoChartCanvas(self._draw_earnings)
@@ -373,10 +373,7 @@ class StatisticsDialog(Gtk.Window):
             return True
 
         def _worker():
-            try:
-                nt = gridcoin_rpc.rpc_call(self._node_cfg, "getnettotals", [], timeout=4.0)
-            except Exception:
-                return
+            nt = analytics.fetch_net_totals(self._node_cfg, timeout=4.0)
             if not isinstance(nt, dict):
                 return
             chain = self._bundle.get("chain") or "main"
@@ -443,16 +440,16 @@ class StatisticsDialog(Gtk.Window):
 
         earn_parts = [
             f"Total ({tf_lbl}): +{self._earn['total_grc']:,.2f} {unit} "
-            f"(PoS: +{self._earn['total_pos_grc']:,.2f} | POR: +{self._earn['total_por_grc']:,.2f})",
+            f"(PoS: +{self._earn['total_pos_grc']:,.2f} | Research: +{self._earn['total_por_grc']:,.2f})",
             f"Stakes: {self._earn['total_stakes']}",
             f"Avg/day: +{self._earn['avg_per_day']:,.2f} {unit}",
         ]
         if proj.get("is_cruncher"):
             earn_parts.append(
-                f"Est. POR: +{proj['expected_daily_grc']:,.2f}/d (+{proj['expected_monthly_grc']:,.1f}/mo)"
+                f"Est. Research: +{proj['expected_daily_grc']:,.2f}/d (+{proj['expected_monthly_grc']:,.1f}/mo)"
             )
             if proj.get("lifetime_research_paid", 0) > 0:
-                earn_parts.append(f"Lifetime POR: {proj['lifetime_research_paid']:,.1f} {unit}")
+                earn_parts.append(f"Lifetime Research: {proj['lifetime_research_paid']:,.1f} {unit}")
         self.lbl_earn_kpi.set_text("  •  ".join(earn_parts))
 
         self.lbl_freq_kpi.set_text(
@@ -512,7 +509,7 @@ class StatisticsDialog(Gtk.Window):
                 txt = (
                     f"Active Projects: {len(projs)}  •  Total Mag: {pd['total_magnitude']:,.2f}  •  "
                     f"Mag Unit: {pd['magnitude_unit']:.4f} {unit}/Mag/d  •  "
-                    f"Est. POR: +{pd['total_daily_grc']:,.2f} {unit}/d (+{pd['total_monthly_grc']:,.1f} {unit}/mo)"
+                    f"Est. Research: +{pd['total_daily_grc']:,.2f} {unit}/d (+{pd['total_monthly_grc']:,.1f} {unit}/mo)"
                 )
         else:
             tr = self._bundle.get("traffic") or []
@@ -530,7 +527,7 @@ class StatisticsDialog(Gtk.Window):
     def _draw_earnings(self, cr, w, h, hx, hy):
         data = getattr(self, "_earn", None)
         if not data or not data["labels"]:
-            _draw_empty(cr, w, h, "No confirmed staking / POR earnings in this timeframe.")
+            _draw_empty(cr, w, h, "No confirmed staking / research earnings in this timeframe.")
             return
         unit = self._bundle["unit"]
         left, right, top, bottom = 64, 68, 22, 34
@@ -546,7 +543,7 @@ class StatisticsDialog(Gtk.Window):
         if hx is not None and left <= hx <= left + pw and top <= hy <= top + ph:
             hover_idx = max(0, min(n - 1, int((hx - left) / slot_w)))
 
-        # Stacked bars: PoS interest (cyan) + POR research reward (gold)
+        # Stacked bars: PoS block reward (cyan) + Research reward (gold)
         for i in range(n):
             x = left + i * slot_w + (slot_w - bar_w) / 2.0
             st_v = data["stake_vals"][i]
@@ -581,7 +578,7 @@ class StatisticsDialog(Gtk.Window):
         lx = left + 8
         for col, lbl in (
             ((0.0, 0.82, 1.0, 0.95), "PoS"),
-            ((1.0, 0.78, 0.20, 0.95), "POR"),
+            ((1.0, 0.78, 0.20, 0.95), "Research"),
             ((0.75, 0.55, 1.0, 0.95), "Cumulative"),
         ):
             cr.set_source_rgba(*col)
@@ -610,7 +607,7 @@ class StatisticsDialog(Gtk.Window):
             lines = [
                 f"Date: {data['full_dates'][hover_idx]} ({data['granularity']})",
                 f"PoS Interest: +{data['stake_vals'][hover_idx]:,.4f} {unit}",
-                f"POR Research: +{data['por_vals'][hover_idx]:,.4f} {unit}",
+                f"Research: +{data['por_vals'][hover_idx]:,.4f} {unit}",
                 f"Total Earned: +{data['total_vals'][hover_idx]:,.4f} {unit} ({data['stake_counts'][hover_idx]} stk)",
                 f"Cumulative:    {data['cumulative_vals'][hover_idx]:,.2f} {unit}",
             ]
@@ -867,7 +864,7 @@ class StatisticsDialog(Gtk.Window):
                 f"Project: {r['project']}",
                 f"Magnitude: {r['magnitude']:,.2f} ({r['share_pct']:.1f}%)",
                 f"RAC:       {r['rac']:,.1f}",
-                f"Est. POR:  +{r['est_daily_grc']:,.2f} {unit}/day (+{r['est_monthly_grc']:,.1f}/mo)",
+                f"Est. Research: +{r['est_daily_grc']:,.2f} {unit}/day (+{r['est_monthly_grc']:,.1f}/mo)",
             ])
 
     def _draw_traffic(self, cr, w, h, hx, hy):

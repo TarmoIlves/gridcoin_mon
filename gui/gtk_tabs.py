@@ -173,7 +173,7 @@ class BlocksPanel(Gtk.Box):
 
         def _build(b):
             btype = b.get("type") or "PoS"
-            type_css = "accent" if b.get("is_superblock") else ("status-ok" if btype == "PoS+POR" else "muted")
+            type_css = "accent" if b.get("is_superblock") else ("status-ok" if btype == "PoS+Res" else "muted")
             cpid = b.get("cpid") or "-"
             mag = float(b.get("magnitude") or 0.0)
             cpid_txt = f"{cpid[:10]} ({mag:.0f})" if cpid not in ("-", "Investor") and mag > 0 else cpid
