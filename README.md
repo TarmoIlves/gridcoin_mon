@@ -43,35 +43,43 @@ A fast, zero-pip-dependency **GTK 4 Desktop GUI** (`gridcoin-gtk`) and **interac
 | ![GTK 4 On-Chain Statistics](docs/statistics_gtk.png) | ![Terminal TUI Braille Charts](docs/statistics_watch.png) |
 
 <details>
-<summary><strong>More Feature Screenshots (Explorer, BOINC Projects, Leaderboard, Addnodes, Themes & Fleet)</strong></summary>
+<summary><strong>More Feature Screenshots (Explorer, Mempool, Staking What-If, Delta, Network Health, Chain Feed &amp; Fleet)</strong></summary>
 
-| CPID Researcher Inspector (Cairo Donut Chart) | BOINC Project Explorer & "What-If" RAC Calculator |
+| Live Mempool & Pending MRC (`m`, `dev`) | PoS Staking "What-If" Planner (`C`, `dev`) |
 | :---: | :---: |
-| ![CPID Researcher Inspector](docs/cpid_inspector_gtk.png) | ![BOINC Project Explorer](docs/project_explorer_gtk.png) |
+| ![Live Mempool & Pending MRC](docs/mempool_gtk.png) | ![PoS Staking What-If Planner](docs/staking_whatif_gtk.png) |
 
-| On-Chain Project History (14/30/60/90 SBs + Trend) | Network CPID Leaderboard & Rank |
+| Superblock Daily Delta (`Z`, `dev`) | Network Health, Client Adoption & Consensus (`n`, `dev`) |
 | :---: | :---: |
-| ![On-Chain Project History](docs/project_history_gtk.png) | ![Network CPID Leaderboard](docs/superblock_leaderboard_gtk.png) |
+| ![Superblock Daily Delta](docs/superblock_delta_gtk.png) | ![Network Health & Client Adoption](docs/network_health_gtk.png) |
 
-| Superblock Analysis & Scraper Convergence | Universal Block Explorer (Decoded Contracts) |
+| On-Chain Contract Feed & 24h Supply Telemetry (`c`, `dev`) | CPID Researcher Inspector (Cairo Donut Chart) |
 | :---: | :---: |
-| ![Superblock Analysis](docs/superblock_analysis_gtk.png) | ![Universal Block Explorer](docs/block_explorer_gtk.png) |
+| ![On-Chain Contract Feed & Supply](docs/chain_feed_gtk.png) | ![CPID Researcher Inspector](docs/cpid_inspector_gtk.png) |
 
-| MRC Fee & Wait-Savings Calculator (Works Locked!) | Network Beacons Explorer (`beaconreport`) |
+| BOINC Project Explorer & "What-If" RAC Calculator | On-Chain Project History (14/30/60/90 SBs + Trend) |
 | :---: | :---: |
-| ![MRC Fee & Wait-Savings Calculator](docs/mrc_calculator_gtk.png) | ![Network Beacons Explorer](docs/superblock_beacons_gtk.png) |
+| ![BOINC Project Explorer](docs/project_explorer_gtk.png) | ![On-Chain Project History](docs/project_history_gtk.png) |
 
-| On-Chain Protocol Directives (`listprotocolentries`) | `gridcoinresearch.conf` Editor & Live Addnode Checker |
+| Network CPID Leaderboard & Rank | Superblock Analysis & Scraper Convergence |
 | :---: | :---: |
-| ![On-Chain Protocol Rules](docs/superblock_protocol_gtk.png) | ![gridcoinresearch.conf Editor](docs/conf_addnodes_gtk.png) |
+| ![Network CPID Leaderboard](docs/superblock_leaderboard_gtk.png) | ![Superblock Analysis](docs/superblock_analysis_gtk.png) |
 
-| Live Color Theme Previews (Settings) | Multi-Node Fleet Overview (GTK 4) |
+| Universal Block Explorer (Decoded Contracts) | MRC Fee & Wait-Savings Calculator (Works Locked!) |
 | :---: | :---: |
-| ![Live Color Theme Previews](docs/theme_settings_gtk.png) | ![Multi-Node Fleet Overview GTK 4](docs/fleet_gtk.png) |
+| ![Universal Block Explorer](docs/block_explorer_gtk.png) | ![MRC Fee & Wait-Savings Calculator](docs/mrc_calculator_gtk.png) |
 
-| Multi-Node Fleet Overview (Terminal TUI) | |
+| Network Beacons Explorer (`beaconreport`) | On-Chain Protocol Directives (`listprotocolentries`) |
 | :---: | :---: |
-| ![Multi-Node Fleet Overview TUI](docs/fleet_watch.png) | |
+| ![Network Beacons Explorer](docs/superblock_beacons_gtk.png) | ![On-Chain Protocol Rules](docs/superblock_protocol_gtk.png) |
+
+| `gridcoinresearch.conf` Editor & Live Addnode Checker | Live Color Theme Previews (Settings) |
+| :---: | :---: |
+| ![gridcoinresearch.conf Editor](docs/conf_addnodes_gtk.png) | ![Live Color Theme Previews](docs/theme_settings_gtk.png) |
+
+| Multi-Node Fleet Overview (GTK 4) | Multi-Node Fleet Overview (Terminal TUI) |
+| :---: | :---: |
+| ![Multi-Node Fleet Overview GTK 4](docs/fleet_gtk.png) | ![Multi-Node Fleet Overview TUI](docs/fleet_watch.png) |
 
 </details>
 
@@ -207,8 +215,9 @@ On your headless Linux server running `gridcoinresearchd`:
 | `←` / `→` | Switch previous / next configured node |
 | `↑` / `↓` (`j` / `k`) | Move row selection (TUI) |
 | `Enter` / `Space` / `v` | Inspect selected item (or open selected node on `6: Fleet`) |
-| `G` / `h` (`#`) / `Z` | **Statistics & Charts** · **Block Lookup (Height/Hash)** · **Superblock Analysis** |
-| `U` / `R` / `S` / `C` | Unlock/Lock · Receive & QR · Send GRC · UTXO & Coin Control |
+| `G` / `h` (`#`) / `Z` | **Statistics & Charts** · **Block Lookup (Height/Hash/CPID)** · **Superblock Analysis & Δ Delta** |
+| `m` / `n` / `c` | **Mempool & Pending MRC** · **Network Health & Consensus** · **Chain Feed & 24h Supply** *(dev)* |
+| `U` / `R` / `S` / `C` | Unlock/Lock · Receive & QR · Send GRC · UTXO, Split, What-If & Address Map |
 | `A` / `P` / `Y` / `B` / `K` | Address Book · Passphrase/Encrypt · Sign/Verify · Beacon · Backup |
 | `M` / `D` / `V` / `N` / `e` | MRC Claim · Side-Stakes · Vote Poll · Create Poll · Export CSV/JSON |
 | `i` / `>` / `F` / `W` | Daemon Info & Updates · RPC Console · **`gridcoinresearch.conf` & Addnodes** · Stop Daemon |
