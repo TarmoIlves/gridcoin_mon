@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 import threading
 import gi
 
@@ -2049,6 +2050,19 @@ class SuperblockAnalysisDialog(Gtk.Window):
         sc_ov.set_child(self.ov_box)
         self.nb.append_page(sc_ov, Gtk.Label(label="Overview & Convergence"))
 
+        # Tab 2: Daily Superblock Delta ("What Changed Since Yesterday?")
+        from gui.gtk_superblock_delta import SuperblockDeltaPane
+
+        self.delta_pane = SuperblockDeltaPane(
+            self._node_cfg,
+            cpid=str(self._summary.get("cpid") or ""),
+            is_testnet=self._is_testnet,
+            on_open_project=self._open_project_by_name,
+            on_open_cpid=self._open_cpid_direct,
+            on_inspect_height=self._on_inspect_query,
+        )
+        self.nb.append_page(self.delta_pane, Gtk.Label(label="Δ Daily Delta"))
+
         # Tab 2: Superblock History (Table <-> Chart + Trend + Compare Any 2 Superblocks)
         self._sb_chart_points = []
         self._sb_chart_trend = None
@@ -2424,7 +2438,20 @@ class SuperblockAnalysisDialog(Gtk.Window):
         if diff:
             c2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             c2.add_css_class("card-box")
-            c2.append(_make_lbl(f"LATEST vs PREVIOUS SUPERBLOCK (#{diff['latest_height']:,} vs #{diff['prev_height']:,})", css="section-title"))
+            hdr2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            hdr2.append(
+                _make_lbl(
+                    f"LATEST vs PREVIOUS SUPERBLOCK (#{diff['latest_height']:,} vs #{diff['prev_height']:,})",
+                    css="section-title",
+                    hexpand=True,
+                )
+            )
+            btn_delta = Gtk.Button(label="Δ Full Daily Delta →")
+            btn_delta.add_css_class("mini-btn")
+            btn_delta.set_tooltip_text("Open per-project competition shifts, greylist changes & CPID impact")
+            btn_delta.connect("clicked", lambda *_: self.nb.set_current_page(1))
+            hdr2.append(btn_delta)
+            c2.append(hdr2)
             g2 = Gtk.Grid(column_spacing=20, row_spacing=5)
             d_b_txt, d_b_css = _fmt_delta(diff.get("beacons_delta"), False)
             d_c_txt, d_c_css = _fmt_delta(diff.get("cpids_delta"), False)
@@ -2676,6 +2703,20 @@ class SuperblockAnalysisDialog(Gtk.Window):
             is_testnet=self._is_testnet,
         ).present()
 
+    def _open_project_by_name(self, project_name):
+        target = re.sub(r"[^a-z0-9]", "", str(project_name or "").lower())
+        for pr in (self._projects_cache or []):
+            if re.sub(r"[^a-z0-9]", "", str(pr.get("name") or "").lower()) == target:
+                self._open_project_inspector(pr, self._projects_mag_unit)
+                return
+        ProjectInspectorDialog(
+            self,
+            self._node_cfg,
+            project_name=project_name,
+            magnitude_unit=self._projects_mag_unit,
+            is_testnet=self._is_testnet,
+        ).present()
+
     def _open_cpid_direct(self, cpid_str):
         CpidInspectorDialog(
             self,
@@ -2858,12 +2899,14 @@ class SuperblockAnalysisDialog(Gtk.Window):
             row.append(btn_c)
             self.lb_rows.append(row)
 
-    # ---- Lazy-loaded Tab 5 (Beacons) & Tab 6 (Protocol Rules & Network MRC) ----
+    # ---- Lazy-loaded Tab 2 (Δ Daily Delta), Tab 6 (Beacons) & Tab 7 (Protocol Rules & Network MRC) ----
 
     def _on_sb_tab_switched(self, _nb, _page, page_num):
-        if page_num == 4:
-            self._load_beacons_async(force=False)
+        if page_num == 1:
+            self.delta_pane.ensure_loaded(force=False)
         elif page_num == 5:
+            self._load_beacons_async(force=False)
+        elif page_num == 6:
             self._load_protocol_async(force=False)
 
     def _on_beacon_filter_toggled(self, btn, fkey):

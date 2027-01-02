@@ -717,7 +717,7 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
     from core import block_explorer
 
     lb_idx = 1  # default 30 superblocks
-    tab = 1  # 1=Overview, 2=History, 3=Projects, 4=Leaderboard, 5=Beacons, 6=Protocol, 7=Raw JSON
+    tab = 1  # 1=Overview, 2=History, 3=Projects, 4=Leaderboard, 5=Beacons, 6=Protocol, 7=Raw JSON, 8=Δ Delta
     hist_chart_mode = False
     lb_show_all = False
     sb_metric_idx = 0
@@ -728,6 +728,8 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
     bcn_filters = (("all", "All"), ("active", "Active"), ("pending", "Pending"), ("expiring", "Expiring ≤30d"))
     bcn_search = ""
     proto_data = None
+    delta_data = None
+    delta_sort_idx = 0
     unit = "tGRC" if is_testnet else "GRC"
     sb_metrics = (
         ("active_beacons", "Active Beacons", "", "purple"),
@@ -783,6 +785,22 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
             proto_data = res
             notice = ""
 
+    def _load_delta(force=False):
+        nonlocal delta_data, notice
+        if not force and delta_data is not None:
+            return
+        from core import superblock_delta
+
+        _clear_screen()
+        print(f"{BOLD}{BRIGHT_CYAN}SUPERBLOCK DAILY DELTA (WHAT CHANGED SINCE YESTERDAY?){RESET}\n")
+        print(f"{GRAY}Loading latest two superblock contracts (`superblocks 2 true`)...{RESET}")
+        res, err = superblock_delta.fetch_superblock_delta(node_cfg, cpid=cpid, lookback=2, timeout=18.0)
+        if err or not res:
+            notice = err or "Superblock delta unavailable."
+        else:
+            delta_data = res
+            notice = ""
+
     def _fmt_d(val, is_float=False):
         if val is None:
             return f"{GRAY}-{RESET}"
@@ -805,7 +823,16 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
         lb = block_explorer.SB_LOOKBACK_CHOICES[lb_idx]
         tabs_bar = "  ".join(
             f"{BOLD}{BRIGHT_CYAN}[{i}: {nm}]{RESET}" if i == tab else f"{GRAY}[{i}: {nm}]{RESET}"
-            for i, nm in ((1, "Overview"), (2, "History"), (3, "Projects"), (4, "Leaderboard"), (5, "Beacons"), (6, "Protocol"), (7, "JSON"))
+            for i, nm in (
+                (1, "Overview"),
+                (2, "History"),
+                (3, "Projects"),
+                (4, "Leaderboard"),
+                (5, "Beacons"),
+                (6, "Protocol"),
+                (7, "JSON"),
+                (8, "Δ Delta"),
+            )
         )
         print(f"{BOLD}{BRIGHT_CYAN}SUPERBLOCK ANALYSIS{RESET}  {GRAY}(Window: {lb} SBs){RESET}")
         print(f"{tabs_bar}\n")
@@ -855,6 +882,7 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
                 print(f"  {GRAY}{'Total Magnitude:':<24}{RESET} {diff['total_mag_prev']:,.1f} -> {diff['total_mag_now']:,.1f}  ({_fmt_d(diff.get('total_mag_delta'), True)})")
                 if diff.get("user_mag_now") is not None and diff.get("user_mag_prev") is not None:
                     print(f"  {GRAY}{'Your CPID Magnitude:':<24}{RESET} {diff['user_mag_prev']:.2f} -> {diff['user_mag_now']:.2f}  ({_fmt_d(diff.get('user_mag_delta'), True)})")
+                print(f"  {GRAY}Tip: press [8] or [d] for full per-project Δ Daily Delta (competition & greylist shifts).{RESET}")
 
             c_col = BRIGHT_GREEN if conv.get("converged") is True else (BRIGHT_RED if conv.get("converged") is False else GRAY)
             print(f"\n{BOLD}SCRAPER CONVERGENCE (convergencereport){RESET}")
@@ -1046,6 +1074,22 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
                     print(f"  {GRAY}{'7d Network MRC Stats:':<24}{RESET} On-demand only (type `n` to query last 7d without full V12 scan)")
                 print(f"\n{GRAY}Tip: type `m` to open MRC Fee Calculator, `n` to load last 7d network MRC stats.{RESET}")
 
+        elif tab == 8:
+            if delta_data is None:
+                _load_delta(force=False)
+            if not delta_data:
+                print(f"{GRAY}Superblock delta unavailable.{RESET}")
+            else:
+                from cli import terminal_delta
+                from cli.terminal_box import get_terminal_size
+                from core import superblock_delta
+
+                d_key = superblock_delta.DELTA_SORT_KEYS[delta_sort_idx][0]
+                tw, _th = get_terminal_size()
+                for ln in terminal_delta.render_superblock_delta(delta_data, unit=unit, sort_key=d_key, max_width=max(76, tw)):
+                    print(ln)
+                print(f"\n{GRAY}Tip: type `s` to cycle sort order, `i <row>` to inspect project, `r` to reload.{RESET}")
+
         else:
             lines = json.dumps(data.get("raw") or {}, indent=2, default=str).splitlines()
             for ln in lines[:45]:
@@ -1064,10 +1108,12 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
             extra_h = "  [f] Filter  [/ <q>] Search  [i <row>] Inspect CPID"
         elif tab == 6:
             extra_h = "  [m] MRC Calculator  [n] Load 7d Net MRC"
+        elif tab == 8:
+            extra_h = "  [s] Sort  [i <row>] Inspect Project"
         else:
-            extra_h = "  [i <height>] Inspect SB"
+            extra_h = "  [d] Δ Delta  [i <height>] Inspect SB"
         print(
-            f"\n{GRAY}Commands: [1-7] Tabs{extra_h}  [w] Window ({lb} SBs)  [p] CPID  [r] Refresh  [Enter] Back{RESET}"
+            f"\n{GRAY}Commands: [1-8] Tabs{extra_h}  [w] Window ({lb} SBs)  [p] CPID  [r] Refresh  [Enter] Back{RESET}"
         )
         try:
             cmd = input("> ").strip()
@@ -1077,16 +1123,25 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
         if not cmd or cmd.lower() == "q":
             return ""
         low = cmd.lower()
-        if low in ("1", "2", "3", "4", "5", "6", "7"):
+        if low in ("1", "2", "3", "4", "5", "6", "7", "8"):
             tab = int(low)
             if tab == 5:
                 _load_beacons(force=False)
             elif tab == 6:
                 _load_protocol(force=False)
+            elif tab == 8:
+                _load_delta(force=False)
+        elif low == "d":
+            tab = 8
+            _load_delta(force=False)
         elif low == "s" and tab == 3:
             proj_sort_idx = (proj_sort_idx + 1) % len(block_explorer.PROJECT_SORT_KEYS)
             sk, _sl = block_explorer.PROJECT_SORT_KEYS[proj_sort_idx]
             proj_sort_asc = sk in ("name", "status")
+        elif low == "s" and tab == 8:
+            from core import superblock_delta
+
+            delta_sort_idx = (delta_sort_idx + 1) % len(superblock_delta.DELTA_SORT_KEYS)
         elif low == "a" and tab == 3:
             proj_sort_asc = not proj_sort_asc
         elif low == "f" and tab == 5:
@@ -1129,6 +1184,8 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
                 _load_beacons(force=True)
             elif tab == 6:
                 _load_protocol(force=True)
+            elif tab == 8:
+                _load_delta(force=True)
             else:
                 _reload()
         elif low == "p":
@@ -1201,6 +1258,25 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
                     notice = f"Enter a beacon row 1..{min(24, len(matched))}."
                 continue
 
+            if tab == 8 and delta_data:
+                from core import superblock_delta
+
+                d_key = superblock_delta.DELTA_SORT_KEYS[delta_sort_idx][0]
+                p_rows = superblock_delta.sort_project_deltas(
+                    delta_data.get("project_deltas") or [], d_key, ascending=(d_key == "name")
+                )
+                idx = (int(arg) - 1) if arg.isdigit() else 0
+                if 0 <= idx < len(p_rows):
+                    prompt_project_inspector(
+                        node_cfg,
+                        project_name=p_rows[idx]["name"],
+                        magnitude_unit=float(delta_data.get("magnitude_unit") or 0.25),
+                        is_testnet=is_testnet,
+                    )
+                else:
+                    notice = f"Enter a project row number 1..{min(22, len(p_rows))}."
+                continue
+
             target_h = None
             rows = (data or {}).get("history") or []
             if not arg:
@@ -1218,4 +1294,4 @@ def prompt_superblock_analysis(node_cfg, summary=None, is_testnet=False):
             else:
                 notice = "No superblock height to inspect."
         else:
-            notice = "Use 1-7, w (window), i <row|rank|height>, s/a (sort), f / (beacons), m (MRC/metric), p (CPID), r (refresh), or Enter."
+            notice = "Use 1-8, d (Δ Delta), w (window), i <row|rank|height>, s/a (sort), f / (beacons), m (MRC/metric), p (CPID), r (refresh), or Enter."

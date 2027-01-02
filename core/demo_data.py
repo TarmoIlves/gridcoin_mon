@@ -383,7 +383,9 @@ def _demo_superblocks(lookback, cpid, is_test, display_contract=False):
     latest_sb = (best // 960) * 960
     n = max(2, min(int(lookback or 30), 120))
     base_mag = 68.0 if is_test else 142.5
-    base_projs = _demo_contract_average(is_test)["contract"]["projects"] if display_contract else None
+    base_ca = _demo_contract_average(is_test)["contract"] if display_contract else None
+    base_projs = base_ca["projects"] if base_ca else None
+    base_mags = base_ca["magnitudes"] if base_ca else None
     rows = []
     ts_cur = now - 21400
     for i in range(n):
@@ -422,12 +424,27 @@ def _demo_superblocks(lookback, cpid, is_test, display_contract=False):
                     "rac": round(pv["rac"] * factor, 1),
                     "total_credit": round(max(1.0, pv["total_credit"] - i * pv["rac"] * 0.85), 1),
                 }
+            # Show realistic whitelist <-> greylist transitions between latest (i==0) and previous (i==1) SB
+            if i == 0:
+                gl_list = [{"project": "rosetta@home", "status": "Automatically Greylisted"}]
+            elif i == 1:
+                gl_list = [{"project": "SiDock@home", "status": "Automatically Greylisted"}]
+            else:
+                gl_list = [{"project": "rosetta@home", "status": "Automatically Greylisted"}]
+            c_mags = {}
+            if base_mags:
+                for m_idx, (mcid, mval) in enumerate(base_mags.items()):
+                    if m_idx == 0:
+                        mv = max(10.0, base_mag - i * 0.65 + 4.5 * math.sin(i * 0.4))
+                    else:
+                        step_m = (0.018 if m_idx % 3 == 0 else (-0.015 if m_idx % 3 == 1 else 0.006)) * i
+                        mv = max(1.0, mval * (1.0 - step_m + 0.02 * math.sin(i + m_idx)))
+                    c_mags[mcid] = round(mv, 2)
             entry["contract_contents"] = {
                 "version": 3,
                 "projects": c_projs,
-                "project_greylist_status": [
-                    {"project": "rosetta@home", "status": "Automatically Greylisted"},
-                ],
+                "magnitudes": c_mags,
+                "project_greylist_status": gl_list,
             }
         rows.append(entry)
     return rows
