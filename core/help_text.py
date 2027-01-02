@@ -29,8 +29,9 @@ SHORTCUT_SECTIONS = [
     ("Tools & Diagnostics", [
         ("G / Menu → Statistics & Charts", "On-chain Earnings (PoS/Research), Staking Freq, UTXOs, Chain Trends & Projects/Net"),
         ("h / # / Menu → Block Lookup", "Universal Explorer: Block height/hash, TxID, 32-char CPID, Date (YYYY-MM-DD) & Decoded TXs"),
-        ("Z / Menu → Superblock Analysis", "Superblock health, cadence, any-2 diff, scraper convergence & manifest hashes"),
+        ("Z / Menu → Superblock Analysis", "Superblock health, cadence, Δ Daily Delta, scraper convergence & manifest hashes"),
         ("m / Menu → Mempool & Pending MRC", "Inspect live unconfirmed transactions, pending MRC claims, beacons & votes"),
+        ("n / Menu → Network Health & Consensus", "Client adoption (versionreport), Block v15/v16 signaling, Peer Consensus & Orphans"),
         ("> / Menu → RPC Console", "Interactive JSON-RPC console with redacted secret history"),
         ("i / Menu → Daemon Info", "Backend gridcoinresearchd version, clock quorum, sync & update check"),
         ("F / Menu → Edit gridcoinresearch.conf", "Edit daemon config ([main]/[test]) & test/prune live vs dead addnodes"),

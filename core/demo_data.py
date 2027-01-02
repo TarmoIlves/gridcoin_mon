@@ -159,7 +159,13 @@ def _make_demo_block(height, is_test):
     pos = 10.0
     cpid = (DEMO_CPID_TEST if is_test else DEMO_CPID_MAIN) if por > 0 else "INVESTOR"
     org = _DEMO_ORGS[h_int % len(_DEMO_ORGS)] if is_test else ""
-    cver = _DEMO_CLIENTS[h_int % len(_DEMO_CLIENTS)] if is_test else "5.5.0.0-unk"
+    if is_test:
+        cver = _DEMO_CLIENTS[h_int % len(_DEMO_CLIENTS)]
+        blk_ver = 16 if (h_int % 5 != 0) else 15  # 80% Block v16 Prairie Dawn signaling on demo testnet
+    else:
+        _main_clients = ("5.5.0.0-unk", "5.5.0.0-unk", "5.5.0.0-unk", "5.4.9.0-unk", "5.5.0.0-unk", "5.4.8.0-unk")
+        cver = _main_clients[h_int % len(_main_clients)]
+        blk_ver = 15
     blk = {
         "hash": bhash,
         "previousblockhash": prev_h,
@@ -170,7 +176,7 @@ def _make_demo_block(height, is_test):
         "confirmations": delta + 1,
         "size": 1840 if not is_sb else 48200,
         "height": h_int,
-        "version": 15,
+        "version": blk_ver,
         "mint": round(pos + por, 4),
         "time": ts,
         "difficulty": diff,
@@ -833,6 +839,35 @@ def demo_rpc_call(node_cfg, method, params=None):
         return _demo_utxos(node_cfg)
     if m == "getpeerinfo":
         return _demo_peers(is_test)
+    if m == "versionreport":
+        lb = max(10, int(p[0])) if p else 100
+        if is_test:
+            c1 = int(round(lb * 0.72))
+            c2 = int(round(lb * 0.20))
+            c3 = max(0, lb - c1 - c2)
+            return [
+                {"version": "v5.5.3.0-dev", "count": c1, "percent": round(100.0 * c1 / lb, 1)},
+                {"version": "v5.5.3.5", "count": c2, "percent": round(100.0 * c2 / lb, 1)},
+                {"version": "v5.5.2.0", "count": c3, "percent": round(100.0 * c3 / lb, 1)},
+            ]
+        c1 = int(round(lb * 0.68))
+        c2 = int(round(lb * 0.18))
+        c3 = int(round(lb * 0.08))
+        c4 = max(0, lb - c1 - c2 - c3)
+        return [
+            {"version": "v5.5.3.0", "count": c1, "percent": round(100.0 * c1 / lb, 1)},
+            {"version": "v5.5.1.0", "count": c2, "percent": round(100.0 * c2 / lb, 1)},
+            {"version": "v5.5.3.5", "count": c3, "percent": round(100.0 * c3 / lb, 1)},
+            {"version": "v5.5.2.0", "count": c4, "percent": round(100.0 * c4 / lb, 1)},
+        ]
+    if m == "getcheckpoint":
+        cp_h = 2_400_000 if is_test else 3_200_000
+        pfx = "99" if is_test else "aa"
+        return {
+            "synccheckpoint": f"{pfx}{cp_h:062x}",
+            "height": cp_h,
+            "timestamp": "2024-03-19 07:13:52 UTC",
+        }
     if m == "superblockage":
         return {
             "Superblock Age": 21400,

@@ -185,6 +185,7 @@ def read_key(timeout=0.15):
         "E": "EXPORT_TXS",
         "m": "MEMPOOL",
         "M": "MRC_CLAIM",
+        "n": "NETWORK_HEALTH",
         "D": "SIDESTAKES",
         "a": "PEER_ADD",
         "A": "ADDRESS_BOOK",

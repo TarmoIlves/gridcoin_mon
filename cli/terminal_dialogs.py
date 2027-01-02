@@ -11,6 +11,7 @@ from cli.terminal_explorer import (
     prompt_superblock_analysis,
 )
 from cli.terminal_mempool import prompt_mempool
+from cli.terminal_network_health import prompt_network_health
 from cli.terminal_ops import (
     _fmt_bytes_tui,
     prompt_add_peer,
