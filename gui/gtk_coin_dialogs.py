@@ -12,7 +12,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
-from core import address_book, coin_control, gridcoin_rpc
+from core import address_book, coin_control, gridcoin_rpc, staking_calc
 from gui.gtk_theme import clear_box, scale_dialog_size, style_dialog_window
 
 
@@ -34,16 +34,16 @@ def _copy_clipboard(text):
 
 
 class UtxoHealthDialog(Gtk.Window):
-    """Inspect wallet UTXOs, maturity, size distribution, consolidate small coins, or spend via Coin Control."""
+    """Inspect wallet UTXOs, maturity, Consolidate/Split UTXOs, Coin Control & Staking What-If Planner."""
 
-    def __init__(self, parent, node_cfg, summary=None, cfg=None, on_done=None):
-        w, h = scale_dialog_size(parent, 860, 580)
+    def __init__(self, parent, node_cfg, summary=None, cfg=None, on_done=None, initial_tab=0):
+        w, h = scale_dialog_size(parent, 920, 630)
         is_test = bool((summary or {}).get("is_testnet")) or (node_cfg or {}).get("network") == "testnet"
         self._is_testnet = is_test
         self._unit = "tGRC" if is_test else "GRC"
         tag = " [TESTNET]" if is_test else ""
         super().__init__(
-            title=f"UTXO Health & Coin Control{tag}",
+            title=f"UTXO Health, Split & Staking Planner{tag}",
             transient_for=parent,
             modal=True,
             default_width=w,
@@ -61,11 +61,22 @@ class UtxoHealthDialog(Gtk.Window):
         self._utxos = []
         self._checks = []
         self._busy = False
+        self._live_staking_ctx = None
+        self._updating_calc = False
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         for m in ("top", "bottom", "start", "end"):
-            getattr(root, f"set_margin_{m}")(16)
+            getattr(root, f"set_margin_{m}")(14)
         self.set_child(root)
+
+        self.nb = Gtk.Notebook()
+        self.nb.set_vexpand(True)
+        root.append(self.nb)
+
+        # ---- Tab 0: UTXOs, Consolidate, Split & Coin Control ----
+        utxo_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(utxo_page, f"set_margin_{m}")(12)
 
         # Summary card
         sum_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -74,9 +85,12 @@ class UtxoHealthDialog(Gtk.Window):
         self.lbl_health.add_css_class("accent")
         self.lbl_buckets = Gtk.Label(label="", xalign=0, wrap=True)
         self.lbl_buckets.add_css_class("muted")
+        self.lbl_advice = Gtk.Label(label="", xalign=0, wrap=True)
+        self.lbl_advice.add_css_class("muted")
         sum_card.append(self.lbl_health)
         sum_card.append(self.lbl_buckets)
-        root.append(sum_card)
+        sum_card.append(self.lbl_advice)
+        utxo_page.append(sum_card)
 
         # Quick selection toolbar
         sel_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -93,35 +107,48 @@ class UtxoHealthDialog(Gtk.Window):
         self.lbl_sel.add_css_class("accent")
         for w_item in (btn_small, btn_mature, btn_clear, self.lbl_sel):
             sel_bar.append(w_item)
-        root.append(sel_bar)
+        utxo_page.append(sel_bar)
 
         # UTXO list
         sc = Gtk.ScrolledWindow(vexpand=True)
         self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         sc.set_child(self.list_box)
-        root.append(sc)
+        utxo_page.append(sc)
 
         self.lbl_msg = Gtk.Label(label="", xalign=0, wrap=True, visible=False)
-        root.append(self.lbl_msg)
+        utxo_page.append(self.lbl_msg)
 
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.btn_ref = Gtk.Button(label="↻ Refresh")
         self.btn_ref.connect("clicked", lambda *_: self._load_async())
-        self.btn_cons = Gtk.Button(label="🔀 Consolidate Selected")
+        self.btn_cons = Gtk.Button(label="🔀 Consolidate")
         self.btn_cons.set_sensitive(False)
+        self.btn_cons.set_tooltip_text("Merge 2 or more small UTXOs into one address")
         self.btn_cons.connect("clicked", self._on_consolidate_clicked)
-        self.btn_spend = Gtk.Button(label="🎯 Spend Selected (Coin Control)")
+        self.btn_split = Gtk.Button(label="✂ Split UTXO")
+        self.btn_split.set_sensitive(False)
+        self.btn_split.set_tooltip_text("Safely split oversized UTXO(s) into N equal slices to avoid 100% 16h cooldown")
+        self.btn_split.connect("clicked", self._on_split_clicked)
+        self.btn_spend = Gtk.Button(label="🎯 Coin Control Spend")
         self.btn_spend.add_css_class("suggested-action")
         self.btn_spend.set_sensitive(False)
         self.btn_spend.connect("clicked", self._on_spend_selected)
         spacer = Gtk.Box(hexpand=True)
         btn_close = Gtk.Button(label="Close")
         btn_close.connect("clicked", lambda *_: self.close())
-        for w_item in (self.btn_ref, self.btn_cons, self.btn_spend, spacer, btn_close):
+        for w_item in (self.btn_ref, self.btn_cons, self.btn_split, self.btn_spend, spacer, btn_close):
             btn_row.append(w_item)
-        root.append(btn_row)
+        utxo_page.append(btn_row)
+        self.nb.append_page(utxo_page, Gtk.Label(label="UTXOs, Consolidate & Split"))
+
+        # ---- Tab 1: Staking What-If & Split Planner ----
+        calc_page = self._build_staking_planner_tab()
+        self.nb.append_page(calc_page, Gtk.Label(label="⚖ Staking What-If Planner"))
+        if initial_tab in (0, 1):
+            self.nb.set_current_page(initial_tab)
 
         self._load_async()
+        self._load_staking_ctx_async()
 
     def _set_msg(self, text, is_err=False):
         for c in ("status-ok", "status-err"):
@@ -138,6 +165,7 @@ class UtxoHealthDialog(Gtk.Window):
         tot = sum(float(u.get("amount") or 0.0) for u in picked)
         self.lbl_sel.set_text(f"Selected: {len(picked)} UTXO(s)  •  {tot:,.4f} {self._unit}")
         self.btn_cons.set_sensitive(not self._busy and len(picked) >= 2)
+        self.btn_split.set_sensitive(not self._busy and len(picked) >= 1 and tot >= coin_control.MIN_SPLIT_SLICE_GRC * 2)
         self.btn_spend.set_sensitive(not self._busy and len(picked) >= 1)
 
     def _select_predicate(self, pred):
@@ -180,6 +208,9 @@ class UtxoHealthDialog(Gtk.Window):
         )
         b_parts = [f"{b['label']}: {b['count']} ({b['grc']:,.0f})" for b in s["buckets"]]
         self.lbl_buckets.set_text("Size buckets:  " + "   |   ".join(b_parts))
+        strat = staking_calc.recommend_utxo_strategy(utxos)
+        self.lbl_advice.set_text(f"Advisor ({strat['status']}): {strat['advice']}")
+        self._recompute_staking_calc()
 
         if not utxos:
             lbl = Gtk.Label(label="No unspent outputs (UTXOs) reported by wallet.", xalign=0)
@@ -296,6 +327,268 @@ class UtxoHealthDialog(Gtk.Window):
             self._set_msg(str(res), is_err=True)
             self._sync_sel_label()
         return False
+
+    def _on_split_clicked(self, *_):
+        picked = self._selected_utxos()
+        if not picked:
+            return
+        if len(picked) > coin_control.MAX_CONSOLIDATION_INPUTS:
+            picked = picked[:coin_control.MAX_CONSOLIDATION_INPUTS]
+        tot = sum(float(u["amount"]) for u in picked)
+        max_n = min(coin_control.MAX_SPLIT_OUTPUTS, max(2, int((tot - coin_control.DEFAULT_FEE_GRC) // coin_control.MIN_SPLIT_SLICE_GRC)))
+        default_n = min(max_n, max(2, min(8, int(round(tot / 3000.0)) or 2)))
+
+        dlg = Gtk.Window(
+            title=f"Safe UTXO Split ({len(picked)} input(s))",
+            transient_for=self,
+            modal=True,
+            default_width=520,
+        )
+        dlg.set_titlebar(Gtk.HeaderBar())
+        style_dialog_window(dlg, self)
+        _attach_escape(dlg)
+
+        b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(b, f"set_margin_{m}")(16)
+        dlg.set_child(b)
+
+        b.append(Gtk.Label(
+            label=(
+                f"Split {len(picked)} selected UTXO(s) totaling {tot:,.8f} {self._unit} into equal independent "
+                "UTXOs on fresh addresses in your own wallet so staking one slice does not lock 100% of your balance in 16h cooldown."
+            ),
+            xalign=0,
+            wrap=True,
+        ))
+
+        row_n = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        row_n.append(Gtk.Label(label="Number of equal slices:", xalign=0))
+        spin_n = Gtk.SpinButton.new_with_range(2, max_n, 1)
+        spin_n.set_value(default_n)
+        row_n.append(spin_n)
+        b.append(row_n)
+
+        lbl_prev = Gtk.Label(label="", xalign=0, wrap=True)
+        lbl_prev.add_css_class("card-box")
+        b.append(lbl_prev)
+
+        btn_yes = Gtk.Button(label="✂ Split Now")
+        btn_yes.add_css_class("suggested-action")
+
+        def _update_prev(*_):
+            plan, perr = coin_control.plan_utxo_split(picked, int(spin_n.get_value()))
+            if perr or not plan:
+                lbl_prev.set_text(f"⚠ {perr}")
+                btn_yes.set_sensitive(False)
+                return
+            btn_yes.set_sensitive(True)
+            lbl_prev.set_text(
+                f"Outputs: {plan['num_slices']} × ~{plan['slice_grc']:,.4f} {self._unit}  (fresh own wallet addresses)\n"
+                f"Network fee: {plan['fee_grc']:.4f} {self._unit}   •   Net kept: {plan['net_total_grc']:,.6f} {self._unit}\n"
+                f"16h cooldown impact per stake: {plan['cooldown_pct_per_stake']:.1f}% of this split\n\n"
+                "Note: Wallet must be fully unlocked (not Locked / Staking Only). New slices mature in 16 hours."
+            )
+
+        spin_n.connect("value-changed", _update_prev)
+        _update_prev()
+
+        r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
+        b_no = Gtk.Button(label="Cancel")
+        b_no.connect("clicked", lambda *_: dlg.close())
+
+        def _go(*_):
+            n_val = int(spin_n.get_value())
+            dlg.close()
+            self._run_split(picked, n_val)
+
+        btn_yes.connect("clicked", _go)
+        r.append(b_no)
+        r.append(btn_yes)
+        b.append(r)
+        dlg.present()
+
+    def _run_split(self, picked, num_slices):
+        self._busy = True
+        self._sync_sel_label()
+        self._set_msg(f"Splitting into {num_slices} UTXOs...", is_err=False)
+
+        def _worker():
+            ok, res = coin_control.split_utxo(self._node_cfg, picked, num_slices)
+            GLib.idle_add(self._after_split, ok, res, num_slices)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _after_split(self, ok, res, num_slices):
+        self._busy = False
+        if ok:
+            _copy_clipboard(res)
+            self._set_msg(f"Split into {num_slices} UTXOs! TxID (copied): {res}", is_err=False)
+            if self._on_done:
+                self._on_done(f"UTXO split into {num_slices} slices (TxID copied)")
+            self._load_async()
+        else:
+            self._set_msg(str(res), is_err=True)
+            self._sync_sel_label()
+        return False
+
+    def _build_staking_planner_tab(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(page, f"set_margin_{m}")(14)
+
+        inp_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        inp_card.add_css_class("card-box")
+        top_r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lbl_h = Gtk.Label(label="POS STAKING WHAT-IF PARAMETERS", xalign=0, hexpand=True)
+        lbl_h.add_css_class("section-title")
+        self.btn_fill_live = Gtk.Button(label="⚡ Fill Live Wallet")
+        self.btn_fill_live.add_css_class("mini-btn")
+        self.btn_fill_live.connect("clicked", lambda *_: self._apply_live_staking_ctx())
+        top_r.append(lbl_h)
+        top_r.append(self.btn_fill_live)
+        inp_card.append(top_r)
+
+        grid = Gtk.Grid(column_spacing=14, row_spacing=8)
+        grid.attach(Gtk.Label(label=f"Staking Balance ({self._unit}):", xalign=0), 0, 0, 1, 1)
+        self.spin_calc_bal = Gtk.SpinButton.new_with_range(0, 50_000_000, 1000)
+        self.spin_calc_bal.set_digits(2)
+        self.spin_calc_bal.set_value(max(0.0, float(self._summary.get("total") or self._summary.get("balance") or 10000.0)))
+        self.spin_calc_bal.connect("value-changed", lambda *_: self._recompute_staking_calc())
+        grid.attach(self.spin_calc_bal, 1, 0, 1, 1)
+
+        grid.attach(Gtk.Label(label=f"Net Staking Weight ({self._unit}):", xalign=0), 2, 0, 1, 1)
+        self.spin_calc_net = Gtk.SpinButton.new_with_range(1, 5_000_000_000, 100_000)
+        self.spin_calc_net.set_digits(0)
+        self.spin_calc_net.set_value(max(1.0, float(self._summary.get("net_weight") or 120_000_000.0)))
+        self.spin_calc_net.connect("value-changed", lambda *_: self._recompute_staking_calc())
+        grid.attach(self.spin_calc_net, 3, 0, 1, 1)
+
+        grid.attach(Gtk.Label(label=f"PoS Block Reward CBR ({self._unit}):", xalign=0), 0, 1, 1, 1)
+        self.spin_calc_cbr = Gtk.SpinButton.new_with_range(0.0, 1000.0, 0.5)
+        self.spin_calc_cbr.set_digits(4)
+        self.spin_calc_cbr.set_value(staking_calc.DEFAULT_BLOCK_REWARD_GRC)
+        self.spin_calc_cbr.connect("value-changed", lambda *_: self._recompute_staking_calc())
+        grid.attach(self.spin_calc_cbr, 1, 1, 1, 1)
+
+        grid.attach(Gtk.Label(label="UTXO Slices (16h cooldown):", xalign=0), 2, 1, 1, 1)
+        self.spin_calc_slices = Gtk.SpinButton.new_with_range(1, 100, 1)
+        self.spin_calc_slices.set_value(4)
+        self.spin_calc_slices.connect("value-changed", lambda *_: self._recompute_staking_calc())
+        grid.attach(self.spin_calc_slices, 3, 1, 1, 1)
+        inp_card.append(grid)
+
+        self.lbl_calc_src = Gtk.Label(label="Loading live network staking weight & on-chain blockreward1…", xalign=0)
+        self.lbl_calc_src.add_css_class("muted")
+        inp_card.append(self.lbl_calc_src)
+        page.append(inp_card)
+
+        # KPI cards
+        kpi_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10, homogeneous=True)
+        self._calc_kpis = {}
+        for kid, ktitle in (
+            ("eta", "EXPECTED STAKE TIME"),
+            ("freq", "STAKES / MONTH"),
+            ("apy", "EST. POS APY (CBR)"),
+            ("cool", "16H COOLDOWN / STAKE"),
+        ):
+            c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            c.add_css_class("card-box")
+            lt = Gtk.Label(label=ktitle, xalign=0)
+            lt.add_css_class("muted")
+            lv = Gtk.Label(label="-", xalign=0)
+            lv.add_css_class("metric-big")
+            ls = Gtk.Label(label="", xalign=0)
+            ls.add_css_class("muted")
+            c.append(lt)
+            c.append(lv)
+            c.append(ls)
+            kpi_row.append(c)
+            self._calc_kpis[kid] = (lv, ls)
+        page.append(kpi_row)
+
+        # Target cadence table
+        cad_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, vexpand=True)
+        cad_card.add_css_class("card-box")
+        lbl_ct = Gtk.Label(label="BALANCE NEEDED FOR TARGET STAKING CADENCE (AT CURRENT NETWORK WEIGHT)", xalign=0)
+        lbl_ct.add_css_class("section-title")
+        cad_card.append(lbl_ct)
+        self.cadence_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        cad_card.append(self.cadence_box)
+        page.append(cad_card)
+
+        self._recompute_staking_calc()
+        return page
+
+    def _load_staking_ctx_async(self):
+        def _worker():
+            ctx, err = staking_calc.fetch_staking_context(self._node_cfg, summary=self._summary)
+            GLib.idle_add(self._on_staking_ctx_loaded, ctx, err)
+
+        threading.Thread(target=_worker, name="gridcoin-staking-ctx", daemon=True).start()
+
+    def _on_staking_ctx_loaded(self, ctx, _err):
+        self._live_staking_ctx = ctx
+        self._apply_live_staking_ctx()
+        return False
+
+    def _apply_live_staking_ctx(self):
+        ctx = self._live_staking_ctx or {}
+        self._updating_calc = True
+        if ctx.get("wallet_grc", 0) > 0:
+            self.spin_calc_bal.set_value(ctx["wallet_grc"])
+        if ctx.get("net_staking_grc", 0) > 0:
+            self.spin_calc_net.set_value(ctx["net_staking_grc"])
+        if ctx.get("block_reward_grc", 0) > 0:
+            self.spin_calc_cbr.set_value(ctx["block_reward_grc"])
+        if self._utxos:
+            self.spin_calc_slices.set_value(max(1, len(self._utxos)))
+        self._updating_calc = False
+        src = ctx.get("cbr_source", "default")
+        self.lbl_calc_src.set_label(
+            f"Live context: Net Staking {ctx.get('net_staking_grc', 0):,.0f} {self._unit}  •  "
+            f"CBR {ctx.get('block_reward_grc', staking_calc.DEFAULT_BLOCK_REWARD_GRC):.4f} {self._unit} ({src})"
+        )
+        self._recompute_staking_calc()
+
+    def _recompute_staking_calc(self):
+        if self._updating_calc or not hasattr(self, "spin_calc_bal"):
+            return
+        res = staking_calc.calculate_staking_what_if(
+            self.spin_calc_bal.get_value(),
+            self.spin_calc_net.get_value(),
+            self.spin_calc_cbr.get_value(),
+            int(self.spin_calc_slices.get_value()),
+        )
+        self._calc_kpis["eta"][0].set_label(res["eta_str"])
+        self._calc_kpis["eta"][1].set_label(f"Share: {res['network_share_pct']:.4f}% of net")
+        self._calc_kpis["freq"][0].set_label(f"{res['stakes_per_month']:.2f} / mo")
+        self._calc_kpis["freq"][1].set_label(f"~{res['stakes_per_year']:.1f} stakes / yr")
+        self._calc_kpis["apy"][0].set_label(f"{res['pos_apy_pct']:.2f}%")
+        self._calc_kpis["apy"][1].set_label(f"+{res['annual_pos_grc']:,.1f} {self._unit} / yr (PoS only)")
+        self._calc_kpis["cool"][0].set_label(f"{res['cooldown_pct']:.1f}%")
+        self._calc_kpis["cool"][1].set_label(f"{res['utxo_count']} × ~{res['avg_slice_grc']:,.0f} {self._unit}")
+
+        clear_box(self.cadence_box)
+        for idx, row_d in enumerate(res["cadence_rows"]):
+            r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            r.add_css_class("table-row")
+            if idx % 2 == 1:
+                r.add_css_class("table-row-alt")
+            l1 = Gtk.Label(label=row_d["label"], xalign=0)
+            l1.set_size_request(175, -1)
+            l2 = Gtk.Label(label=f"{row_d['needed_grc']:,.0f} {self._unit}", xalign=1)
+            l2.set_size_request(175, -1)
+            l2.add_css_class("mono")
+            if row_d["met"]:
+                l3 = Gtk.Label(label="✓ Balance meets target", xalign=0, hexpand=True)
+                l3.add_css_class("status-ok")
+            else:
+                l3 = Gtk.Label(label=f"+{row_d['delta_grc']:,.0f} {self._unit} more needed", xalign=0, hexpand=True)
+                l3.add_css_class("muted")
+            for w_i in (l1, l2, l3):
+                r.append(w_i)
+            self.cadence_box.append(r)
 
     def _on_spend_selected(self, *_):
         picked = self._selected_utxos()

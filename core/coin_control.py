@@ -14,6 +14,8 @@ MATURE_CONFIRMATIONS = 640
 DEFAULT_FEE_GRC = 0.001
 DUST_CHANGE_GRC = 0.0001
 MAX_CONSOLIDATION_INPUTS = 50
+MAX_SPLIT_OUTPUTS = 25
+MIN_SPLIT_SLICE_GRC = 10.0
 
 
 def _safe_err(exc):
@@ -263,5 +265,91 @@ def consolidate_utxos(
         [(dest, out_amt)],
         change_address=dest,
         fee_grc=fee,
+        timeout=timeout,
+    )
+
+
+def plan_utxo_split(selected_utxos, num_slices, fee_grc=DEFAULT_FEE_GRC):
+    """Compute a validated Safe UTXO Split preview before broadcasting."""
+    chosen = list(selected_utxos or [])
+    if not chosen:
+        return None, "Select at least 1 spendable UTXO to split."
+    if len(chosen) > MAX_CONSOLIDATION_INPUTS:
+        return None, f"Select at most {MAX_CONSOLIDATION_INPUTS} UTXOs per split transaction."
+    try:
+        n = int(num_slices)
+    except (TypeError, ValueError):
+        return None, "Number of slices must be a whole integer."
+    if n < 2 or n > MAX_SPLIT_OUTPUTS:
+        return None, f"Slices must be between 2 and {MAX_SPLIT_OUTPUTS}."
+    try:
+        fee = round(float(fee_grc), 8)
+    except (TypeError, ValueError):
+        return None, "Fee must be a valid number."
+    if fee < 0.0001:
+        return None, "Fee must be at least 0.0001 GRC."
+
+    total_in = round(sum(float(u.get("amount") or 0.0) for u in chosen), 8)
+    net_total = round(total_in - fee, 8)
+    if net_total <= 0:
+        return None, f"Selected UTXO total ({total_in:.8f}) does not cover fee ({fee:.8f})."
+
+    # Floor each slice to 8 decimals and absorb any sub-satoshi rounding on slice #1
+    base_slice = int((net_total * 1e8) // n) / 1e8
+    if base_slice < MIN_SPLIT_SLICE_GRC:
+        return (
+            None,
+            f"Each slice would be {base_slice:,.4f} GRC (minimum safe slice is {MIN_SPLIT_SLICE_GRC:.0f} GRC to avoid dust).",
+        )
+    remainder = round(net_total - (base_slice * n), 8)
+    first_slice = round(base_slice + remainder, 8)
+    slices = [first_slice] + [round(base_slice, 8)] * (n - 1)
+
+    return {
+        "input_count": len(chosen),
+        "input_total_grc": total_in,
+        "num_slices": n,
+        "fee_grc": fee,
+        "net_total_grc": net_total,
+        "slice_grc": round(base_slice, 8),
+        "first_slice_grc": first_slice,
+        "slices": slices,
+        "cooldown_pct_per_stake": round(100.0 / n, 1),
+    }, ""
+
+
+def split_utxo(
+    node_cfg,
+    selected_utxos,
+    num_slices,
+    fee_grc=DEFAULT_FEE_GRC,
+    timeout=15.0,
+):
+    """Safely split selected UTXO(s) into `num_slices` equal outputs on fresh own wallet addresses.
+
+    Uses distinct `getnewaddress("utxo-split")` destinations so `createrawtransaction`
+    produces `num_slices` independent UTXOs cleanly on all Gridcoin daemon versions.
+    """
+    plan, err = plan_utxo_split(selected_utxos, num_slices, fee_grc=fee_grc)
+    if err or not plan:
+        return False, err or "Invalid split plan."
+
+    recipients = []
+    seen_addrs = set()
+    for slice_amt in plan["slices"]:
+        ok_g, addr = wallet_actions.generate_new_address(node_cfg, label="utxo-split")
+        if not ok_g or not addr:
+            return False, f"Could not generate split receive address: {addr}"
+        if addr in seen_addrs:
+            return False, "Daemon returned duplicate receive address; aborting split to prevent merged outputs."
+        seen_addrs.add(addr)
+        recipients.append((addr, slice_amt))
+
+    return send_raw_coin_control(
+        node_cfg,
+        list(selected_utxos),
+        recipients,
+        change_address=recipients[0][0],
+        fee_grc=plan["fee_grc"],
         timeout=timeout,
     )

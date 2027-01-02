@@ -481,9 +481,72 @@ def _parse_index_list(raw_str, max_len):
     return out
 
 
+def _show_staking_what_if_tui(node_cfg, summary=None, utxos=None, is_testnet=False):
+    """Compact cooked-mode PoS Staking 'What-If' Planner for Terminal TUI."""
+    from core import staking_calc
+
+    unit = "tGRC" if is_testnet else "GRC"
+    ctx, _ = staking_calc.fetch_staking_context(node_cfg, summary=summary)
+    bal = ctx.get("wallet_grc") or float((summary or {}).get("total") or 10000.0)
+    net_w = ctx.get("net_staking_grc") or 120_000_000.0
+    cbr = ctx.get("block_reward_grc") or staking_calc.DEFAULT_BLOCK_REWARD_GRC
+    slices = max(1, len(utxos or []))
+
+    while True:
+        _clear_screen()
+        res = staking_calc.calculate_staking_what_if(bal, net_w, cbr, slices)
+        print(f"{BOLD}{BRIGHT_CYAN}STAKING WHAT-IF & SPLIT PLANNER{' [TESTNET]' if is_testnet else ''}{RESET}\n")
+        print(
+            f"  Balance: {BOLD}{res['balance_grc']:,.2f} {unit}{RESET}  |  "
+            f"Net Weight: {res['net_staking_grc']:,.0f} {unit}  |  "
+            f"CBR: {res['block_reward_grc']:.4f} {unit} ({ctx.get('cbr_source', 'default')})"
+        )
+        print(
+            f"  Expected Stake: {BOLD}{BRIGHT_GREEN}{res['eta_str']}{RESET}  |  "
+            f"Freq: {res['stakes_per_month']:.2f}/mo ({res['stakes_per_year']:.1f}/yr)  |  "
+            f"PoS APY: {BRIGHT_YELLOW}{res['pos_apy_pct']:.2f}%{RESET} (+{res['annual_pos_grc']:,.1f} {unit}/yr)"
+        )
+        print(
+            f"  16h Cooldown: {res['cooldown_pct']:.1f}% per stake ({res['utxo_count']} × ~{res['avg_slice_grc']:,.0f} {unit})\n"
+        )
+        print(f"  {GRAY}{'TARGET CADENCE':<20} {'BALANCE NEEDED':>18}   STATUS{RESET}")
+        print(f"  {GRAY}{'─' * 66}{RESET}")
+        for r in res["cadence_rows"]:
+            st = (
+                f"{BRIGHT_GREEN}✓ Met{RESET}"
+                if r["met"]
+                else f"{GRAY}+{r['delta_grc']:,.0f} {unit} needed{RESET}"
+            )
+            print(f"  {r['label']:<20} {r['needed_grc']:>14,.0f} {unit:<3}   {st}")
+        print(f"\n{GRAY}[b] Set Balance  |  [n] Set Slices  |  [l] Fill Live  |  [Enter] Return{RESET}")
+        try:
+            cmd = input("> ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return
+        if not cmd:
+            return
+        if cmd == "b":
+            try:
+                v = float(input(f"What-If Balance ({unit}): ").strip().replace(",", "."))
+                if v >= 0:
+                    bal = v
+            except (ValueError, EOFError, KeyboardInterrupt):
+                pass
+        elif cmd == "n":
+            try:
+                v = int(input("UTXO slices (1-100): ").strip())
+                if 1 <= v <= 100:
+                    slices = v
+            except (ValueError, EOFError, KeyboardInterrupt):
+                pass
+        elif cmd == "l":
+            bal = ctx.get("wallet_grc") or bal
+            slices = max(1, len(utxos or []))
+
+
 def prompt_utxo_health(node_cfg, summary=None, cfg=None):
-    """UTXO Health inspector + Consolidation + Coin Control + Send Many (`sendmany`)."""
-    from core import address_book, coin_control
+    """UTXO Health inspector + Consolidation + Safe Split + Staking What-If + Coin Control + Send Many."""
+    from core import address_book, coin_control, staking_calc
 
     is_test = bool((summary or {}).get("is_testnet")) or (node_cfg or {}).get("network") == "testnet"
     unit = "tGRC" if is_test else "GRC"
@@ -508,7 +571,9 @@ def prompt_utxo_health(node_cfg, summary=None, cfg=None):
             f"{BRIGHT_YELLOW}Immature: {s['immature_count']} ({s['immature_grc']:,.2f}){RESET}"
         )
         b_line = "  |  ".join(f"{b['label']}: {b['count']} ({b['grc']:,.0f})" for b in s["buckets"])
-        print(f"{GRAY}Buckets: {b_line}{RESET}\n")
+        print(f"{GRAY}Buckets: {b_line}{RESET}")
+        strat = staking_calc.recommend_utxo_strategy(utxos)
+        print(f"{BRIGHT_YELLOW if 'Recommended' in strat['status'] else BRIGHT_GREEN}Advisor ({strat['status']}): {strat['advice']}{RESET}\n")
 
         shown = utxos[:25]
         for idx, u in enumerate(shown, 1):
@@ -522,7 +587,7 @@ def prompt_utxo_health(node_cfg, summary=None, cfg=None):
         if len(utxos) > 25:
             print(f"  {GRAY}... and {len(utxos) - 25} more UTXO(s){RESET}")
 
-        print(f"\n{GRAY}[c] Consolidate UTXOs  |  [s] Coin Control Spend  |  [m] Send Many  |  [Enter] Return{RESET}")
+        print(f"\n{GRAY}[c] Consolidate  |  [p] Split UTXO  |  [w] Staking What-If  |  [s] Coin Control  |  [m] Send Many  |  [Enter] Return{RESET}")
         try:
             cmd = input("> ").strip().lower()
         except (EOFError, KeyboardInterrupt):
@@ -559,6 +624,40 @@ def prompt_utxo_health(node_cfg, summary=None, cfg=None):
                 return "UTXOs consolidated" if ok else ""
             if ok:
                 return "UTXOs consolidated"
+
+        elif cmd == "w":
+            _show_staking_what_if_tui(node_cfg, summary=summary, utxos=utxos, is_testnet=is_test)
+
+        elif cmd == "p":
+            try:
+                pick = input("Enter UTXO #(s) to split (e.g. 1): ").strip()
+                if not pick:
+                    continue
+                chosen = [shown[i] for i in _parse_index_list(pick, len(shown)) if shown[i]["spendable"]]
+                if not chosen:
+                    continue
+                n_raw = input(f"Split into how many equal slices (2-{coin_control.MAX_SPLIT_OUTPUTS})? ").strip()
+                plan, perr = coin_control.plan_utxo_split(chosen, n_raw)
+                if perr or not plan:
+                    print(f"{BRIGHT_YELLOW}{perr}{RESET}")
+                    input("Press Enter...")
+                    continue
+                ans = input(
+                    f"Split {plan['input_total_grc']:,.6f} {unit} into {plan['num_slices']} × ~{plan['slice_grc']:,.4f} {unit} "
+                    f"(fee {plan['fee_grc']:.4f}, {plan['cooldown_pct_per_stake']:.1f}% cooldown/stake)? Type YES: "
+                ).strip()
+            except (EOFError, KeyboardInterrupt):
+                return ""
+            if ans != "YES":
+                continue
+            ok, res = coin_control.split_utxo(node_cfg, chosen, plan["num_slices"])
+            print(f"\n{BRIGHT_GREEN if ok else BRIGHT_RED}{'Split! TxID: ' + res if ok else res}{RESET}")
+            try:
+                input("Press Enter...")
+            except (EOFError, KeyboardInterrupt):
+                return f"Split into {plan['num_slices']} UTXOs" if ok else ""
+            if ok:
+                return f"Split into {plan['num_slices']} UTXOs"
 
         elif cmd in ("s", "m"):
             chosen = []

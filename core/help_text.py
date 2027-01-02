@@ -19,7 +19,7 @@ SHORTCUT_SECTIONS = [
         ("U / Menu → Unlock / Lock", "Unlock (Staking Only or Full) or Lock encrypted wallet"),
         ("R / Menu → Receive & QR", "View receive addresses, show QR code, copy, or generate new"),
         ("S / Menu → Send GRC", "Validate recipient (or pick Address Book) & send with confirmation"),
-        ("C / Menu → UTXO & Coin Control", "Inspect UTXO health, consolidate small coins, Coin Control & Send Many"),
+        ("C / Menu → UTXO & Coin Control", "Inspect UTXO health, Split/Consolidate UTXOs, Staking What-If & Coin Control"),
         ("A / Menu → Address Book", "Manage labeled contacts (used in Send & Transactions)"),
         ("P / Menu → Passphrase / Encrypt", "Change wallet passphrase or encrypt an unencrypted wallet"),
         ("Y / Menu → Sign / Verify", "Sign a message with your address or verify a signature"),
