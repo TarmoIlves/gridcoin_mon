@@ -183,6 +183,7 @@ def read_key(timeout=0.15):
         "K": "WALLET_BACKUP",
         "e": "EXPORT_TXS",
         "E": "EXPORT_TXS",
+        "m": "MEMPOOL",
         "M": "MRC_CLAIM",
         "D": "SIDESTAKES",
         "a": "PEER_ADD",

@@ -21,6 +21,7 @@ from cli.terminal_dialogs import (
     prompt_export_transactions,
     prompt_log_search,
     prompt_mrc_claim,
+    prompt_mempool,
     prompt_peer_action,
     prompt_poll_vote,
     prompt_project_inspector,
@@ -534,6 +535,13 @@ def main():
                 is_test = bool(((snap or {}).get("summary") or {}).get("is_testnet")) or node.get("network") == "testnet"
                 term.leave()
                 prompt_superblock_analysis(node, summary=(snap or {}).get("summary", {}), is_testnet=is_test)
+                term.enter()
+                last_frame = ""
+            elif action == "MEMPOOL":
+                node, _ = active_node()
+                is_test = bool(((snap or {}).get("summary") or {}).get("is_testnet")) or node.get("network") == "testnet"
+                term.leave()
+                prompt_mempool(node, is_testnet=is_test)
                 term.enter()
                 last_frame = ""
             elif action == "WALLET_BEACON":

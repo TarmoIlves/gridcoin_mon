@@ -196,6 +196,7 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         add_item(col_right, "📈 Statistics & Charts (G)", lambda *_: self._open_statistics(), "Earnings, Staking Frequency, UTXO Histogram, Net Traffic & Node Trends")
         add_item(col_right, "🔍 Block Lookup (h / #)", lambda *_: self._open_block_lookup(), "Inspect any block by height or hash with Prev/Next navigation")
         add_item(col_right, "🔬 Superblock Analysis (Z)", lambda *_: self._open_superblock_analysis(), "Superblock health, cadence intervals, scraper convergence & project averages")
+        add_item(col_right, "⏳ Mempool & Pending MRC (m)", lambda *_: self._open_mempool(), "Inspect live unconfirmed transactions, pending MRC claims, beacons & votes")
         add_item(col_right, "⌨ RPC Console (>)", lambda *_: self._open_rpc_console(), "Run JSON-RPC commands safely with redacted history")
         add_item(col_right, "ℹ Daemon Info & Updates (i)", lambda *_: self._open_daemon_info(), "Inspect gridcoinresearchd version, clock quorum, sync & official release status")
         add_item(col_right, "📄 Edit gridcoinresearch.conf (F)", lambda *_: self._open_conf_editor(), "Edit daemon gridcoinresearch.conf options & test/prune addnodes")
@@ -515,6 +516,9 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
         if not ctrl_mod and keyval in (Gdk.KEY_z, Gdk.KEY_Z):
             self._open_superblock_analysis()
             return True
+        if not ctrl_mod and keyval == Gdk.KEY_m:
+            self._open_mempool()
+            return True
         if not ctrl_mod and keyval == Gdk.KEY_greater:
             self._open_rpc_console()
             return True
@@ -624,6 +628,18 @@ class GridcoinMonitorWindow(Gtk.ApplicationWindow):
             node,
             summary=self._last_summary,
             on_inspect_block_query=self._open_block_lookup,
+        ).present()
+
+    def _open_mempool(self, *_):
+        from gui.gtk_mempool import MempoolDialog
+        node, _ = self._active_node()
+        is_test = bool(self._last_summary.get("is_testnet")) or node.get("network") == "testnet"
+        MempoolDialog(
+            self,
+            node,
+            is_testnet=is_test,
+            on_open_block=self._open_block_lookup,
+            on_open_cpid=self._open_block_lookup,
         ).present()
 
     def _open_daemon_info(self, *_):

@@ -10,6 +10,7 @@ from cli.terminal_explorer import (
     prompt_project_inspector,
     prompt_superblock_analysis,
 )
+from cli.terminal_mempool import prompt_mempool
 from cli.terminal_ops import (
     _fmt_bytes_tui,
     prompt_add_peer,

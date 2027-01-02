@@ -574,6 +574,100 @@ def _demo_contract_average(is_test):
     }
 
 
+def _demo_mempool_tx_map(is_test):
+    """Return synthetic unconfirmed decoded transactions (MRC, Beacon, Vote, Transfer)."""
+    now = _now_int()
+    cpid = DEMO_CPID_TEST if is_test else DEMO_CPID_MAIN
+    other_cpid = "7a4e91c0b3d5821f6e2049a8c1d73e55"
+    addr_me = "mvDemoTestWallet000000000000000001" if is_test else "S6DemoMainWallet000000000000000001"
+    addr_peer = "mvDemoPeerAddr00000000000000000009" if is_test else "S6DemoPeerAddr00000000000000000009"
+    tid_mrc = ("9a" + ("01" * 31)) if not is_test else ("9b" + ("01" * 31))
+    tid_bcn = ("9a" + ("02" * 31)) if not is_test else ("9b" + ("02" * 31))
+    tid_vot = ("9a" + ("03" * 31)) if not is_test else ("9b" + ("03" * 31))
+    tid_tx = ("9a" + ("04" * 31)) if not is_test else ("9b" + ("04" * 31))
+    return {
+        tid_mrc: {
+            "txid": tid_mrc,
+            "version": 2,
+            "size": 612,
+            "time": now - 24,
+            "confirmations": 0,
+            "vin": [{"txid": "11" * 32, "vout": 0}],
+            "vout": [
+                {"value": 722.85, "n": 0, "scriptPubKey": {"addresses": [addr_me]}},
+                {"value": 149.55, "n": 1, "scriptPubKey": {"addresses": ["S6GridcoinFoundation00000000000001"]}},
+            ],
+            "contracts": [
+                {
+                    "type": "mrc",
+                    "action": "add",
+                    "body": {"cpid": cpid, "research_subsidy": 872.40, "fee": 149.55},
+                }
+            ],
+        },
+        tid_bcn: {
+            "txid": tid_bcn,
+            "version": 2,
+            "size": 524,
+            "time": now - 68,
+            "confirmations": 0,
+            "vin": [{"txid": "22" * 32, "vout": 1}],
+            "vout": [{"value": 0.0001, "n": 0, "scriptPubKey": {"addresses": [addr_peer]}}],
+            "contracts": [
+                {
+                    "type": "beacon",
+                    "action": "add",
+                    "body": {"cpid": other_cpid, "address": addr_peer},
+                }
+            ],
+        },
+        tid_vot: {
+            "txid": tid_vot,
+            "version": 2,
+            "size": 438,
+            "time": now - 145,
+            "confirmations": 0,
+            "vin": [{"txid": "33" * 32, "vout": 0}],
+            "vout": [{"value": 0.0001, "n": 0, "scriptPubKey": {"addresses": [addr_peer]}}],
+            "contracts": [
+                {
+                    "type": "vote",
+                    "action": "add",
+                    "body": {"poll_txid": "demo-poll-001", "responses": ["Yes"]},
+                }
+            ],
+        },
+        tid_tx: {
+            "txid": tid_tx,
+            "version": 2,
+            "size": 258,
+            "time": now - 210,
+            "confirmations": 0,
+            "vin": [{"txid": "44" * 32, "vout": 0}],
+            "vout": [
+                {"value": 250.0, "n": 0, "scriptPubKey": {"addresses": [addr_peer]}},
+                {"value": 749.999, "n": 1, "scriptPubKey": {"addresses": [addr_me]}},
+            ],
+            "contracts": [],
+        },
+    }
+
+
+def _demo_raw_mempool(is_test):
+    """Return synthetic verbose `getrawmempool true` map matching Gridcoin 5.4/5.5 schema."""
+    now = _now_int()
+    best = _base_height(is_test)
+    p = "9b" if is_test else "9a"
+    cpid = DEMO_CPID_TEST if is_test else DEMO_CPID_MAIN
+    other_cpid = "7a4e91c0b3d5821f6e2049a8c1d73e55"
+    return {
+        f"{p}{'01' * 31}": {"size": 612, "fee": 0.001, "mrc_fee": 149.55, "mrc_cpid": cpid, "feerate": 0.001634, "time": now - 24, "height": best, "contract_types": ["mrc"], "unbroadcast": False},
+        f"{p}{'02' * 31}": {"size": 524, "fee": 0.0011, "beacon_cpid": other_cpid, "feerate": 0.002099, "time": now - 68, "height": best, "contract_types": ["beacon"], "unbroadcast": False},
+        f"{p}{'03' * 31}": {"size": 438, "fee": 0.001, "feerate": 0.002283, "time": now - 145, "height": best, "contract_types": ["vote"], "unbroadcast": False},
+        f"{p}{'04' * 31}": {"size": 258, "fee": 0.001, "feerate": 0.003875, "time": now - 210, "height": best, "contract_types": [], "unbroadcast": False},
+    }
+
+
 def demo_rpc_call(node_cfg, method, params=None):
     """Return synthetic JSON-RPC result for `(method, params)` without touching network."""
     p = list(params or [])
@@ -699,6 +793,8 @@ def demo_rpc_call(node_cfg, method, params=None):
         return blk
     if m == "getrawtransaction":
         tid = str(p[0] or "").strip().lower() if p else ""
+        if tid in _demo_mempool_tx_map(is_test):
+            return _demo_mempool_tx_map(is_test)[tid]
         if len(tid) == 64 and tid[:2] in ("11", "cc", "dd", "ef"):
             try:
                 h = int(tid[2:], 16)
@@ -1074,6 +1170,18 @@ def demo_rpc_call(node_cfg, method, params=None):
         return {"totalbytesrecv": rx, "totalbytessent": tx, "timemillis": int(time.time() * 1000)}
     if m == "listbanned":
         return []
+    if m == "getmempoolinfo":
+        return {
+            "size": 4,
+            "bytes": 2180,
+            "usage": 14800,
+            "maxmempool": 300_000_000,
+            "mempoolminfee": 0.0001,
+        }
+    if m == "getrawmempool":
+        verbose = bool(p[0]) if p else False
+        mp = _demo_raw_mempool(is_test)
+        return mp if verbose else list(mp.keys())
 
     # Mutating / admin RPCs are safely blocked in demo mode
     raise RuntimeError("Demo mode: read-only simulation (no live daemon modified).")
